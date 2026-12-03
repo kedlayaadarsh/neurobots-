@@ -1,19 +1,23 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   FolderGit2,
   Github,
   Info,
   Layers,
+  Loader2,
   Send,
   Sparkles,
 } from 'lucide-react';
-import { CURATED_PROJECT_BRIEFS } from '../services/careerEcosystemService';
+import { CURATED_PROJECT_BRIEFS, ProjectBrief } from '../services/careerEcosystemService';
+import { BackendProjectEvaluationResponse, skillSightApi } from '../services/apiClient';
 import { useSkillSight } from '../context/SkillSightContext';
 import { ScoreBadge } from '../components/common/ScoreBadge';
 
 export const ProjectsPage: React.FC = () => {
-  const { updateProfile, pushToast } = useSkillSight();
+  const { profile, updateProfile, pushToast } = useSkillSight();
+  const [briefs, setBriefs] = useState<ProjectBrief[]>(CURATED_PROJECT_BRIEFS);
   const [selectedId, setSelectedId] = useState(CURATED_PROJECT_BRIEFS[0].id);
   const [githubUrl, setGithubUrl] = useState('https://github.com/alexjohnson/ai-job-matcher');
   const [description, setDescription] = useState(
@@ -22,69 +26,119 @@ export const ProjectsPage: React.FC = () => {
   const [docSummary, setDocSummary] = useState(
     'Includes architecture diagram, PostgreSQL schema setup, and pytest integration suite.'
   );
-  const [evaluation, setEvaluation] = useState<{
-    overall: number;
-    relevance: number;
-    completeness: number;
-    documentation: number;
-    feedback: string[];
-  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [evaluation, setEvaluation] = useState<BackendProjectEvaluationResponse | null>(null);
+  const [pastSubmissions, setPastSubmissions] = useState<
+    Array<{
+      id: number;
+      project_id: string;
+      github_url: string;
+      created_at: string | null;
+      evaluation: BackendProjectEvaluationResponse;
+    }>
+  >([]);
 
-  const activeBrief =
-    CURATED_PROJECT_BRIEFS.find((b) => b.id === selectedId) ?? CURATED_PROJECT_BRIEFS[0];
+  useEffect(() => {
+    let cancelled = false;
+    async function loadProjects() {
+      try {
+        const res = await skillSightApi.getProjects();
+        if (!cancelled && res.length > 0) {
+          const mapped: ProjectBrief[] = res.map((p) => ({
+            id: p.id,
+            title: p.title,
+            problemStatement: p.problem_statement,
+            difficulty: p.difficulty,
+            skillsRequired: p.skills_required,
+            technologies: p.technologies,
+            estimatedDuration: p.estimated_duration,
+            objectives: p.objectives,
+            milestones: p.milestones,
+            deliverables: p.deliverables,
+            evaluationCriteria: p.evaluation_criteria,
+          }));
+          setBriefs(mapped);
+          setSelectedId(mapped[0].id);
+        }
+      } catch {
+        // fallback to bundled catalog
+      }
 
-  const handleEvaluateSubmit = (e: React.FormEvent) => {
+      try {
+        const subRes = await skillSightApi.getProjectSubmissions(profile.id);
+        if (!cancelled) setPastSubmissions(subRes.submissions || []);
+      } catch {
+        // ignore if offline
+      }
+    }
+    loadProjects();
+    return () => {
+      cancelled = true;
+    };
+  }, [profile.id]);
+
+  const activeBrief = briefs.find((b) => b.id === selectedId) ?? briefs[0];
+
+  const handleEvaluateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const hasGithub = githubUrl.trim().toLowerCase().startsWith('https://github.com/');
-    const descWords = description.trim().split(/\s+/).length;
-    const docWords = docSummary.trim().split(/\s+/).length;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const res = await skillSightApi.evaluateProject({
+        student_id: profile.id,
+        project_id: activeBrief.id,
+        project_title: activeBrief.title,
+        github_url: githubUrl.trim(),
+        description: description.trim(),
+        documentation_summary: docSummary.trim(),
+      });
+      setEvaluation(res);
 
-    const relevance = descWords >= 12 ? 86 : 70;
-    const completeness = hasGithub ? 88 : 66;
-    const documentation = docWords >= 8 ? 89 : 68;
-    const overall = Math.round(relevance * 0.4 + completeness * 0.35 + documentation * 0.25);
+      updateProfile((prev) => {
+        const exists = prev.projects.some(
+          (p) => p.title.toLowerCase() === activeBrief.title.toLowerCase()
+        );
+        if (exists) return prev;
+        return {
+          ...prev,
+          projects: [
+            {
+              id: `proj-${Date.now()}`,
+              title: activeBrief.title,
+              description,
+              skillsUsed: activeBrief.skillsRequired,
+              impact: `Evaluated via FastAPI at ${res.overall_score}% completeness & documentation score.`,
+              status: 'Completed',
+              date: 'Today',
+            },
+            ...prev.projects,
+          ],
+        };
+      });
 
-    setEvaluation({
-      overall,
-      relevance,
-      completeness,
-      documentation,
-      feedback: [
-        hasGithub
-          ? 'Public GitHub repository URL format verified.'
-          : 'Provide a valid https://github.com/owner/repo URL.',
-        'Submitted architecture summary demonstrates applied backend & skill integration.',
-        'Added project proof to your Skill Evidence Graph and profile.',
-      ],
-    });
+      const refreshed = await skillSightApi.getProjectSubmissions(profile.id).catch(() => null);
+      if (refreshed) setPastSubmissions(refreshed.submissions || []);
 
-    updateProfile((prev) => {
-      const exists = prev.projects.some(
-        (p) => p.title.toLowerCase() === activeBrief.title.toLowerCase()
-      );
-      if (exists) return prev;
-      return {
-        ...prev,
-        projects: [
-          {
-            id: `proj-${Date.now()}`,
-            title: activeBrief.title,
-            description,
-            skillsUsed: activeBrief.skillsRequired,
-            impact: `Evaluated at ${overall}% completeness & documentation score.`,
-            status: 'Completed',
-            date: 'Mar 2026',
-          },
-          ...prev.projects,
-        ],
-      };
-    });
-
-    pushToast({
-      title: 'Project Submission Evaluated',
-      description: `Updated Skill Evidence Graph with ${activeBrief.title}.`,
-      variant: 'success',
-    });
+      pushToast({
+        title: 'Project Evaluated & Saved',
+        description: `FastAPI scored ${activeBrief.title} at ${res.overall_score}% and persisted to database.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not reach FastAPI to evaluate project submission.';
+      setSubmitError(msg);
+      pushToast({
+        title: 'Project Evaluation Failed',
+        description: msg,
+        variant: 'error',
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -97,14 +151,13 @@ export const ProjectsPage: React.FC = () => {
           Project-Based Learning &amp; GitHub Evaluation
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Convert learned skills into verifiable portfolio projects and link completed builds
-          directly to your Skill Evidence Graph.
+          Convert learned skills into verifiable portfolio projects evaluated and persisted via
+          FastAPI.
         </p>
       </div>
 
-      {/* Project Selector */}
       <div className="grid md:grid-cols-2 gap-4">
-        {CURATED_PROJECT_BRIEFS.map((proj) => {
+        {briefs.map((proj) => {
           const active = proj.id === activeBrief.id;
           return (
             <button
@@ -144,7 +197,6 @@ export const ProjectsPage: React.FC = () => {
       </div>
 
       <div className="grid lg:grid-cols-12 gap-5">
-        {/* Milestones & Evaluation Rubric */}
         <div className="lg:col-span-6 matte-card rounded-2xl p-6 space-y-5">
           <div>
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -186,12 +238,11 @@ export const ProjectsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* GitHub Submission & Evaluation */}
         <div className="lg:col-span-6 space-y-5">
           <form onSubmit={handleEvaluateSubmit} className="glass-panel-3d rounded-2xl p-6 space-y-4">
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Github className="w-4 h-4 text-[#0284C7]" />
-              Submit Project for Evaluation
+              Submit Project for Backend Evaluation
             </h3>
 
             <div>
@@ -202,6 +253,7 @@ export const ProjectsPage: React.FC = () => {
                 type="url"
                 value={githubUrl}
                 onChange={(e) => setGithubUrl(e.target.value)}
+                required
                 className="w-full rounded-xl bg-white border border-sky-200 px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#0284C7]"
               />
             </div>
@@ -214,6 +266,7 @@ export const ProjectsPage: React.FC = () => {
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
+                required
                 className="w-full rounded-xl bg-white border border-sky-200 px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-[#0284C7]"
               />
             </div>
@@ -230,18 +283,35 @@ export const ProjectsPage: React.FC = () => {
               />
             </div>
 
+            {submitError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{submitError}</span>
+              </div>
+            )}
+
             <p className="text-[11px] text-slate-500 flex items-start gap-1.5">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0284C7]" />
-              Evaluation checks your submitted metadata and explanation — SkillSight never claims to
-              access private repository code without authorized integration.
+              Evaluation checks your submitted metadata and explanation via FastAPI — SkillSight
+              never claims to access private repository code without authorized integration.
             </p>
 
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-xs font-semibold text-white inline-flex items-center justify-center gap-2"
+              disabled={submitting}
+              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-xs font-semibold text-white inline-flex items-center justify-center gap-2 disabled:opacity-60"
             >
-              <Send className="w-3.5 h-3.5" />
-              Evaluate &amp; Update Skill Evidence Graph
+              {submitting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Evaluating via FastAPI…
+                </>
+              ) : (
+                <>
+                  <Send className="w-3.5 h-3.5" />
+                  Evaluate &amp; Persist to Database
+                </>
+              )}
             </button>
           </form>
 
@@ -250,29 +320,40 @@ export const ProjectsPage: React.FC = () => {
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <Sparkles className="w-4 h-4 text-[#0284C7]" />
-                  Project Evaluation Summary
+                  Project Evaluation Summary (Saved)
                 </h4>
-                <ScoreBadge score={evaluation.overall} label="Overall" />
+                <ScoreBadge score={evaluation.overall_score} label="Overall" />
               </div>
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div className="p-2.5 rounded-xl bg-[#F4F9FC] border border-sky-100">
                   <p className="text-[10px] text-slate-500">Relevance</p>
                   <p className="text-sm font-bold font-mono text-slate-900">
-                    {evaluation.relevance}%
+                    {evaluation.skill_relevance_score}%
                   </p>
                 </div>
                 <div className="p-2.5 rounded-xl bg-[#F4F9FC] border border-sky-100">
                   <p className="text-[10px] text-slate-500">Completeness</p>
                   <p className="text-sm font-bold font-mono text-slate-900">
-                    {evaluation.completeness}%
+                    {evaluation.completeness_score}%
                   </p>
                 </div>
                 <div className="p-2.5 rounded-xl bg-[#F4F9FC] border border-sky-100">
                   <p className="text-[10px] text-slate-500">Docs</p>
                   <p className="text-sm font-bold font-mono text-slate-900">
-                    {evaluation.documentation}%
+                    {evaluation.documentation_score}%
                   </p>
                 </div>
+              </div>
+              <p className="text-[11px] text-slate-500">{evaluation.evaluation_scope_note}</p>
+              <div className="flex flex-wrap gap-1.5">
+                {evaluation.verified_skills_unlocked.map((sk) => (
+                  <span
+                    key={sk}
+                    className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700"
+                  >
+                    Unlocked: {sk}
+                  </span>
+                ))}
               </div>
               <ul className="space-y-1.5 text-xs text-slate-700">
                 {evaluation.feedback.map((f) => (
@@ -282,6 +363,30 @@ export const ProjectsPage: React.FC = () => {
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {pastSubmissions.length > 0 && (
+            <div className="matte-card rounded-2xl p-5 space-y-2.5">
+              <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                Saved Project Submissions ({pastSubmissions.length})
+              </h4>
+              <div className="space-y-2">
+                {pastSubmissions.slice(0, 3).map((s) => (
+                  <div
+                    key={s.id}
+                    className="p-2.5 rounded-xl bg-[#F4F9FC] border border-sky-100 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 truncate">
+                        {s.evaluation.project_title}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">{s.github_url}</p>
+                    </div>
+                    <ScoreBadge score={s.evaluation.overall_score} size="sm" />
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

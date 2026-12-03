@@ -110,6 +110,9 @@ export interface ResumeAnalysisResult {
   fileSizeLabel: string;
   fileType: 'PDF' | 'DOCX';
   analyzedAt: string;
+  extractorUsed?: string;
+  extractedTextPreview?: string;
+  isSimulatedFallback?: boolean;
   compatibilityScore: number; // Illustrative resume completeness & role alignment
   completenessScore: number;
   extractedPersonal: {

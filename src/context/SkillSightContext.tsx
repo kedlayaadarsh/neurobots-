@@ -1,6 +1,13 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { INITIAL_INTERVIEW_REPORT } from '../data/mockInterviews';
 import { DEFAULT_RESUME_ANALYSIS, DEMO_PROFILES } from '../data/mockStudents';
+import {
+  BackendProfile,
+  BackendRoadmapDetail,
+  BackendRole,
+  BackendSkillGapResponse,
+  skillSightApi,
+} from '../services/apiClient';
 import { getAllCareerEvaluations } from '../services/careerService';
 import { generateRoadmapForCareer, injectInterviewGapPhase } from '../services/roadmapService';
 import {
@@ -12,6 +19,16 @@ import {
   StudentProfile,
   ToastMessage,
 } from '../types';
+
+export interface BackendConnectionStatus {
+  checked: boolean;
+  connected: boolean;
+  databaseBackend?: 'postgresql' | 'sqlite';
+  mockMode?: boolean;
+  liveLlmEnabled?: boolean;
+  publicJobFeedsEnabled?: boolean;
+  error?: string;
+}
 
 interface SkillSightState {
   profiles: StudentProfile[];
@@ -26,6 +43,24 @@ interface SkillSightState {
 }
 
 const STORAGE_KEY = 'skillsight_state_v1';
+
+const CAREER_ID_TO_ROLE_NAME: Record<CareerId, string> = {
+  'ai-ml-engineer': 'AI/ML Engineer',
+  'software-developer': 'Software Development Engineer',
+  'data-scientist': 'Data Scientist',
+  'data-analyst': 'Data Analyst',
+  'cloud-engineer': 'Cloud Engineer',
+  'cybersecurity-analyst': 'Software Development Engineer',
+  'robotics-developer': 'AI/ML Engineer',
+};
+
+function parseGradYear(semesterOrYear: string): number {
+  const m = semesterOrYear.match(/\b(20\d{2})\b/);
+  if (m) return Number(m[1]);
+  if (semesterOrYear.toLowerCase().includes('final') || semesterOrYear.includes('8')) return 2026;
+  if (semesterOrYear.toLowerCase().includes('second') || semesterOrYear.includes('4')) return 2028;
+  return 2027;
+}
 
 function buildInitialState(): SkillSightState {
   const alex = DEMO_PROFILES[0];
@@ -63,6 +98,14 @@ interface SkillSightContextValue {
   setDemoMode: (v: boolean) => void;
   switchProfile: (profileId: string) => void;
   updateProfile: (updater: (prev: StudentProfile) => StudentProfile) => void;
+  createAndSwitchProfile: (input: {
+    fullName: string;
+    email: string;
+    degree?: string;
+    branch?: string;
+    graduationYear?: number;
+    targetRole?: string;
+  }) => Promise<string | null>;
   careerEvaluations: CareerMatchEvaluation[];
   primaryEvaluation: CareerMatchEvaluation;
   resumeAnalysis: ResumeAnalysisResult;
@@ -83,6 +126,21 @@ interface SkillSightContextValue {
   toasts: ToastMessage[];
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
+  // Backend-connected state & actions
+  backendStatus: BackendConnectionStatus;
+  backendProfileId: string | null;
+  backendRoles: BackendRole[];
+  matchedBackendRoleId: string | null;
+  backendSkillGap: BackendSkillGapResponse | null;
+  backendRoadmap: BackendRoadmapDetail | null;
+  syncActiveProfileToBackend: (overrideProfile?: StudentProfile) => Promise<string | null>;
+  refreshBackendSkillGap: () => Promise<void>;
+  generateBackendRoadmap: (roleId?: string) => Promise<void>;
+  toggleBackendTaskStatus: (
+    roadmapId: string,
+    taskId: string,
+    status: 'pending' | 'in_progress' | 'completed' | 'skipped'
+  ) => Promise<void>;
 }
 
 const SkillSightContext = createContext<SkillSightContextValue | null>(null);
@@ -90,6 +148,15 @@ const SkillSightContext = createContext<SkillSightContextValue | null>(null);
 export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<SkillSightState>(loadState);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [backendStatus, setBackendStatus] = useState<BackendConnectionStatus>({
+    checked: false,
+    connected: false,
+  });
+  const [backendProfileId, setBackendProfileId] = useState<string | null>(null);
+  const [backendRoles, setBackendRoles] = useState<BackendRole[]>([]);
+  const [backendSkillGap, setBackendSkillGap] = useState<BackendSkillGapResponse | null>(null);
+  const [backendRoadmap, setBackendRoadmap] = useState<BackendRoadmapDetail | null>(null);
+  const syncingRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -99,13 +166,13 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, [state]);
 
-  const pushToast = (toast: Omit<ToastMessage, 'id'>) => {
+  const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     setToasts((prev) => [...prev, { ...toast, id }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3800);
-  };
+  }, []);
 
   const dismissToast = (id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -124,6 +191,19 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [careerEvaluations, profile.primaryCareerId]
   );
 
+  const matchedBackendRoleId = useMemo(() => {
+    if (backendRoles.length === 0) return null;
+    const expectedName = CAREER_ID_TO_ROLE_NAME[profile.primaryCareerId] ?? primaryEvaluation.career.title;
+    const exact = backendRoles.find((r) => r.name.toLowerCase() === expectedName.toLowerCase());
+    if (exact) return exact.id;
+    const partial = backendRoles.find(
+      (r) =>
+        r.name.toLowerCase().includes(expectedName.toLowerCase().split(' ')[0]) ||
+        expectedName.toLowerCase().includes(r.name.toLowerCase().split(' ')[0])
+    );
+    return partial?.id ?? backendRoles[0].id;
+  }, [backendRoles, profile.primaryCareerId, primaryEvaluation.career.title]);
+
   const roadmapPhases = useMemo(() => {
     const key = `${profile.id}:${profile.primaryCareerId}`;
     return (
@@ -138,6 +218,195 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       state.interviewReports.find((r) => r.id === state.activeReportId) ??
       state.interviewReports[0],
     [state.interviewReports, state.activeReportId]
+  );
+
+  const syncActiveProfileToBackend = useCallback(
+    async (overrideProfile?: StudentProfile): Promise<string | null> => {
+      const target = overrideProfile ?? profile;
+      if (!target) return null;
+      try {
+        let remoteProfile: BackendProfile | null = null;
+        if (target.email) {
+          try {
+            remoteProfile = await skillSightApi.getProfileByEmail(target.email);
+          } catch {
+            remoteProfile = null;
+          }
+        }
+
+        const roleName = CAREER_ID_TO_ROLE_NAME[target.primaryCareerId] ?? target.primaryCareerId;
+        if (!remoteProfile) {
+          remoteProfile = await skillSightApi.createProfile({
+            name: target.fullName,
+            email: target.email,
+            degree: target.degree,
+            branch: target.specialization,
+            graduation_year: parseGradYear(target.semesterOrYear),
+            target_role: roleName,
+          });
+        } else {
+          remoteProfile = await skillSightApi.updateProfile(remoteProfile.id, {
+            name: target.fullName,
+            degree: target.degree,
+            branch: target.specialization,
+            graduation_year: parseGradYear(target.semesterOrYear),
+            target_role: roleName,
+          });
+        }
+
+        setBackendProfileId(remoteProfile.id);
+
+        if (target.skills.length > 0) {
+          await skillSightApi.syncStudentSkills(
+            remoteProfile.id,
+            target.skills.map((s) => ({
+              name: s.name,
+              category: s.category,
+              proficiency: s.proficiency,
+            }))
+          );
+        }
+
+        await skillSightApi.saveStudentProgress(target.id, {
+          profile: target,
+          primaryCareerId: target.primaryCareerId,
+          updatedAt: new Date().toISOString(),
+        });
+
+        return remoteProfile.id;
+      } catch {
+        return null;
+      }
+    },
+    [profile]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function bootstrapBackend() {
+      try {
+        const status = await skillSightApi.getSystemStatus();
+        if (cancelled) return;
+        setBackendStatus({
+          checked: true,
+          connected: true,
+          databaseBackend: status.database_backend,
+          mockMode: status.mock_mode,
+          liveLlmEnabled: status.live_llm_enabled,
+          publicJobFeedsEnabled: status.public_job_feeds_enabled,
+        });
+
+        const roles = await skillSightApi.listRoles().catch(() => [] as BackendRole[]);
+        if (!cancelled && roles.length > 0) {
+          setBackendRoles(roles);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setBackendStatus({
+          checked: true,
+          connected: false,
+          error: err instanceof Error ? err.message : 'Backend unavailable',
+        });
+      }
+    }
+
+    bootstrapBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!backendStatus.connected || syncingRef.current) return;
+    let cancelled = false;
+    syncingRef.current = true;
+
+    async function syncForActiveProfile() {
+      try {
+        const resolvedId = await syncActiveProfileToBackend(profile);
+        if (cancelled) return;
+
+        const sessResp = await skillSightApi
+          .getInterviewSessions(profile.id)
+          .catch(() => null);
+        if (!cancelled && sessResp && Array.isArray(sessResp.sessions) && sessResp.sessions.length > 0) {
+          setState((prev) => {
+            const existingIds = new Set(prev.interviewReports.map((r) => r.id));
+            const remoteReports = sessResp.sessions
+              .map((s) => s.report as InterviewReport)
+              .filter((r) => r && r.id && !existingIds.has(r.id));
+            if (remoteReports.length === 0) return prev;
+            return {
+              ...prev,
+              interviewReports: [...remoteReports, ...prev.interviewReports],
+            };
+          });
+        }
+
+        if (resolvedId && !cancelled) {
+          const list = await skillSightApi.listStudentRoadmaps(resolvedId).catch(() => null);
+          if (!cancelled && list && list.roadmaps.length > 0) {
+            const detail = await skillSightApi
+              .getRoadmap(list.roadmaps[0].roadmap_id)
+              .catch(() => null);
+            if (!cancelled && detail) {
+              setBackendRoadmap(detail);
+            }
+          } else if (!cancelled) {
+            setBackendRoadmap(null);
+          }
+        }
+      } finally {
+        syncingRef.current = false;
+      }
+    }
+
+    syncForActiveProfile();
+    return () => {
+      cancelled = true;
+    };
+  }, [backendStatus.connected, profile.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const refreshBackendSkillGap = useCallback(async () => {
+    if (!backendStatus.connected || !backendProfileId || !matchedBackendRoleId) {
+      setBackendSkillGap(null);
+      return;
+    }
+    try {
+      const gap = await skillSightApi.getSkillGaps(backendProfileId, matchedBackendRoleId);
+      setBackendSkillGap(gap);
+    } catch {
+      setBackendSkillGap(null);
+    }
+  }, [backendStatus.connected, backendProfileId, matchedBackendRoleId]);
+
+  useEffect(() => {
+    refreshBackendSkillGap();
+  }, [refreshBackendSkillGap]);
+
+  const generateBackendRoadmap = useCallback(
+    async (roleIdOverride?: string) => {
+      const targetRoleId = roleIdOverride || matchedBackendRoleId;
+      if (!backendProfileId || !targetRoleId) return;
+      const generated = await skillSightApi.generateRoadmap(backendProfileId, targetRoleId);
+      const detail = await skillSightApi.getRoadmap(generated.roadmap_id);
+      setBackendRoadmap(detail);
+    },
+    [backendProfileId, matchedBackendRoleId]
+  );
+
+  const toggleBackendTaskStatus = useCallback(
+    async (
+      roadmapId: string,
+      taskId: string,
+      status: 'pending' | 'in_progress' | 'completed' | 'skipped'
+    ) => {
+      await skillSightApi.updateRoadmapTask(roadmapId, taskId, status);
+      const updated = await skillSightApi.getRoadmap(roadmapId);
+      setBackendRoadmap(updated);
+    },
+    []
   );
 
   const setDemoMode = (v: boolean) => {
@@ -160,10 +429,84 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   };
 
   const updateProfile = (updater: (prev: StudentProfile) => StudentProfile) => {
+    let nextUpdated: StudentProfile | null = null;
+    setState((prev) => {
+      const updatedProfiles = prev.profiles.map((p) => {
+        if (p.id !== prev.activeProfileId) return p;
+        nextUpdated = updater(p);
+        return nextUpdated;
+      });
+      return {
+        ...prev,
+        profiles: updatedProfiles,
+      };
+    });
+    if (backendStatus.connected && nextUpdated) {
+      void syncActiveProfileToBackend(nextUpdated).then(() => {
+        void refreshBackendSkillGap();
+      });
+    }
+  };
+
+  const createAndSwitchProfile = async (input: {
+    fullName: string;
+    email: string;
+    degree?: string;
+    branch?: string;
+    graduationYear?: number;
+    targetRole?: string;
+  }): Promise<string | null> => {
+    const cleanEmail = input.email.trim().toLowerCase();
+    const cleanName = input.fullName.trim() || 'Student User';
+    const existingLocal = state.profiles.find(
+      (p) => p.email.toLowerCase() === cleanEmail
+    );
+
+    if (existingLocal) {
+      switchProfile(existingLocal.id);
+      return backendProfileId;
+    }
+
+    const initials = cleanName
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() ?? '')
+      .join('');
+
+    const newLocalProfile: StudentProfile = {
+      ...DEMO_PROFILES[0],
+      id: `student-${Date.now().toString(36)}`,
+      fullName: cleanName,
+      email: cleanEmail,
+      avatarInitials: initials || 'ST',
+      degree: input.degree || 'B.Tech Computer Science Engineering',
+      specialization: input.branch || 'Software & AI Systems',
+      semesterOrYear: input.graduationYear
+        ? `Class of ${input.graduationYear}`
+        : '4th Semester (Second Year)',
+      skills: DEMO_PROFILES[0].skills.slice(0, 5),
+      projects: [],
+      certifications: [],
+      onboardingCompleted: false,
+      recentActivity: [
+        {
+          id: `act-${Date.now()}`,
+          type: 'skill',
+          title: 'Account Created',
+          detail: `Initialized SkillSight profile for ${cleanName}.`,
+          timestamp: 'Just now',
+        },
+      ],
+    };
+
     setState((prev) => ({
       ...prev,
-      profiles: prev.profiles.map((p) => (p.id === prev.activeProfileId ? updater(p) : p)),
+      profiles: [newLocalProfile, ...prev.profiles],
+      activeProfileId: newLocalProfile.id,
+      demoMode: false,
     }));
+
+    return await syncActiveProfileToBackend(newLocalProfile);
   };
 
   const setResumeAnalysis = (res: ResumeAnalysisResult) => {
@@ -179,7 +522,7 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                   id: `act-${Date.now()}`,
                   type: 'resume',
                   title: 'Resume Analyzed',
-                  detail: `${res.fileName} scored ${res.compatibilityScore}/100 illustrative role alignment.`,
+                  detail: `${res.fileName} scored ${res.compatibilityScore}/100 (${res.extractorUsed || 'parsed'}).`,
                   timestamp: 'Just now',
                 },
                 ...p.recentActivity.slice(0, 5),
@@ -244,6 +587,11 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             },
       };
     });
+
+    if (backendStatus.connected && backendProfileId) {
+      const roleName = CAREER_ID_TO_ROLE_NAME[id] ?? id;
+      void skillSightApi.updateProfile(backendProfileId, { target_role: roleName });
+    }
   };
 
   const toggleMilestone = (phaseId: string, milestoneId: string) => {
@@ -264,6 +612,15 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             }
           : phase
       );
+
+      if (backendStatus.connected) {
+        const doneCount = updated.flatMap((p) => p.milestones).filter((m) => m.completed).length;
+        void skillSightApi.saveStudentProgress(profile.id, {
+          primaryCareerId: profile.primaryCareerId,
+          completed_milestones: doneCount,
+          updatedAt: new Date().toISOString(),
+        });
+      }
 
       return {
         ...prev,
@@ -312,7 +669,17 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       )
     );
     const effectiveGaps =
-      gapSkills.length > 0 ? gapSkills : ['MLOps & Model Deployment', 'Answer Structure'];
+      gapSkills.length > 0 ? gapSkills : ['DBMS & SQL', 'Answer Structure'];
+
+    if (backendStatus.connected) {
+      void skillSightApi
+        .getAdaptiveInterviewPlan({
+          career_role: targetReport.careerTitle,
+          weak_topics: effectiveGaps,
+          overall_score: targetReport.overallScore,
+        })
+        .catch(() => null);
+    }
 
     setState((prev) => {
       const key = `${profile.id}:${profile.primaryCareerId}`;
@@ -358,6 +725,7 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setDemoMode,
     switchProfile,
     updateProfile,
+    createAndSwitchProfile,
     careerEvaluations,
     primaryEvaluation,
     resumeAnalysis: state.resumeAnalysis,
@@ -378,6 +746,16 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     toasts,
     pushToast,
     dismissToast,
+    backendStatus,
+    backendProfileId,
+    backendRoles,
+    matchedBackendRoleId,
+    backendSkillGap,
+    backendRoadmap,
+    syncActiveProfileToBackend,
+    refreshBackendSkillGap,
+    generateBackendRoadmap,
+    toggleBackendTaskStatus,
   };
 
   return <SkillSightContext.Provider value={value}>{children}</SkillSightContext.Provider>;

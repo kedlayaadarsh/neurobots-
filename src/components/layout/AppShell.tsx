@@ -108,6 +108,7 @@ export const AppShell: React.FC = () => {
     switchProfile,
     resetDemoData,
     careerEvaluations,
+    backendStatus,
   } = useSkillSight();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
@@ -334,6 +335,23 @@ export const AppShell: React.FC = () => {
           <UserCheck className="w-4 h-4 text-[#0284C7]" />
           Re-run Student Onboarding
         </button>
+        <div className="px-3 py-1.5 rounded-xl bg-white border border-sky-100 flex items-center justify-between text-[11px]">
+          <span className="text-slate-500">API &amp; DB</span>
+          <span
+            className={`inline-flex items-center gap-1.5 font-mono font-semibold ${
+              backendStatus.connected ? 'text-emerald-700' : 'text-amber-700'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                backendStatus.connected ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+            />
+            {backendStatus.connected
+              ? `Live (${backendStatus.databaseBackend || 'db'})`
+              : 'Offline Fallback'}
+          </span>
+        </div>
         <div className="px-3 py-2 rounded-xl bg-[#F4F9FC] border border-sky-100 flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#0284C7] to-[#0EA5E9] flex items-center justify-center text-xs font-semibold text-white shrink-0">
             {profile.avatarInitials}

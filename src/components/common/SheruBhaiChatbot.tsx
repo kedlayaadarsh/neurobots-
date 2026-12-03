@@ -12,11 +12,13 @@ import {
 } from 'lucide-react';
 import sheruLionAvatar from '../../assets/sheru-bhai-lion.jpg';
 import { useSkillSight } from '../../context/SkillSightContext';
+import { skillSightApi } from '../../services/apiClient';
 
 interface ChatMessage {
   id: string;
   sender: 'sheru' | 'user';
   text: string;
+  modeBadge?: 'Live AI' | 'Backend Mentor' | 'Offline Fallback';
   actionLabel?: string;
   actionRoute?: string;
 }
@@ -182,7 +184,9 @@ export const SheruBhaiChatbot: React.FC = () => {
     };
   };
 
-  const sendMessage = (textToSend: string) => {
+  const [mentorModeLabel, setMentorModeLabel] = useState<string>('FastAPI Mentor · Voice On');
+
+  const sendMessage = async (textToSend: string) => {
     const trimmed = textToSend.trim();
     if (!trimmed || typing) return;
 
@@ -192,11 +196,50 @@ export const SheruBhaiChatbot: React.FC = () => {
       text: trimmed,
     };
 
+    const nextHistory = messages.slice(-6).map((m) => ({
+      role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
+      content: m.text,
+    }));
+
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setTyping(true);
 
-    setTimeout(() => {
+    try {
+      const res = await skillSightApi.chatMentor({
+        message: trimmed,
+        student_name: profile.fullName,
+        target_role: primaryEvaluation.career.title,
+        current_skills: profile.skills.map((s) => s.name),
+        matched_skills: primaryEvaluation.matchedSkills,
+        missing_skills: primaryEvaluation.missingSkills,
+        resume_summary: resumeAnalysis.experienceSummary,
+        recent_interview_summary: `${activeReport.careerTitle} (${activeReport.overallScore}% overall, Clarity ${activeReport.communicationClarityScore}%)`,
+        history: nextHistory,
+      });
+
+      const modeBadge: ChatMessage['modeBadge'] =
+        res.mode === 'live_llm' ? 'Live AI' : 'Backend Mentor';
+      setMentorModeLabel(
+        res.mode === 'live_llm' ? 'Live LLM · Voice On' : 'Backend Mentor · Voice On'
+      );
+
+      const replyId = `s-${Date.now()}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: replyId,
+          sender: 'sheru',
+          text: res.reply,
+          modeBadge,
+          actionLabel: res.action_label ?? undefined,
+          actionRoute: res.action_route ?? undefined,
+        },
+      ]);
+      setTyping(false);
+      speakText(res.reply, replyId);
+    } catch {
+      setMentorModeLabel('Offline Fallback · Voice On');
       const reply = buildReply(trimmed);
       const replyId = `s-${Date.now()}`;
       setMessages((prev) => [
@@ -204,12 +247,13 @@ export const SheruBhaiChatbot: React.FC = () => {
         {
           id: replyId,
           sender: 'sheru',
+          modeBadge: 'Offline Fallback',
           ...reply,
         },
       ]);
       setTyping(false);
       speakText(reply.text, replyId);
-    }, 450);
+    }
   };
 
   const handleToggleOpen = () => {
@@ -279,7 +323,7 @@ export const SheruBhaiChatbot: React.FC = () => {
                     <span className="w-2 h-2 rounded-full bg-emerald-300" />
                   </div>
                   <p className="text-[11px] text-sky-100 mt-1">
-                    {isSpeaking ? 'Speaking reply…' : 'SkillSight AI Mentor · Voice On'}
+                    {isSpeaking ? 'Speaking reply…' : mentorModeLabel}
                   </p>
                 </div>
               </div>
@@ -334,6 +378,11 @@ export const SheruBhaiChatbot: React.FC = () => {
                     }`}
                   >
                     <p>{msg.text}</p>
+                    {msg.sender === 'sheru' && msg.modeBadge && (
+                      <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-100 text-[10px] font-mono text-[#0369A1]">
+                        {msg.modeBadge}
+                      </span>
+                    )}
                     {msg.sender === 'sheru' && (
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
                         {msg.actionLabel && msg.actionRoute ? (

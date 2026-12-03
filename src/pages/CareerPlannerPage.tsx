@@ -1,16 +1,27 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   CalendarClock,
   CheckCircle2,
   Clock,
+  Loader2,
   ShieldAlert,
   Sparkles,
   Target,
 } from 'lucide-react';
 import { useSkillSight } from '../context/SkillSightContext';
-import { computeReverseCareerPlan } from '../services/careerEcosystemService';
+import {
+  computeReverseCareerPlan,
+  ReversePlanResult,
+} from '../services/careerEcosystemService';
+import { skillSightApi } from '../services/apiClient';
 import { ScoreBadge } from '../components/common/ScoreBadge';
+
+interface ExtendedPlan extends ReversePlanResult {
+  mode: 'mock' | 'live_llm' | 'offline_fallback';
+  priorityAreas: string[];
+}
 
 export const CareerPlannerPage: React.FC = () => {
   const { profile } = useSkillSight();
@@ -19,26 +30,107 @@ export const CareerPlannerPage: React.FC = () => {
   const [companiesText, setCompaniesText] = useState('Google, Microsoft, Amazon, Startups');
   const [deadlineMonths, setDeadlineMonths] = useState(12);
   const [dailyHours, setDailyHours] = useState(2);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [plan, setPlan] = useState<ExtendedPlan>(() => {
+    const base = computeReverseCareerPlan({
+      targetRole: 'Software Development Engineer',
+      preferredCompanies: ['Google', 'Microsoft', 'Amazon', 'Startups'],
+      currentSkills: profile.skills.map((s) => s.name),
+      deadlineMonths: 12,
+      dailyStudyHours: 2,
+    });
+    return { ...base, mode: 'mock', priorityAreas: base.missingSkills.slice(0, 4) };
+  });
 
   const studentSkillNames = useMemo(
     () => profile.skills.map((s) => s.name),
     [profile.skills]
   );
 
-  const plan = useMemo(
-    () =>
-      computeReverseCareerPlan({
-        targetRole,
-        preferredCompanies: companiesText
-          .split(',')
-          .map((c) => c.trim())
-          .filter(Boolean),
-        currentSkills: studentSkillNames,
-        deadlineMonths,
-        dailyStudyHours: dailyHours,
-      }),
-    [targetRole, companiesText, studentSkillNames, deadlineMonths, dailyHours]
-  );
+  useEffect(() => {
+    let cancelled = false;
+    const companies = companiesText
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await skillSightApi.generateReversePlan({
+          student_name: profile.fullName,
+          education: profile.degree,
+          current_year: profile.semesterOrYear,
+          target_role: targetRole,
+          preferred_companies: companies.length > 0 ? companies : ['Google', 'Microsoft'],
+          current_skills: studentSkillNames,
+          existing_projects_count: profile.projects.length,
+          deadline_months: deadlineMonths,
+          daily_study_hours: dailyHours,
+        });
+        if (cancelled) return;
+        setPlan({
+          targetRole: res.target_role,
+          preferredCompanies: res.preferred_companies,
+          deadlineMonths: res.deadline_months,
+          dailyStudyHours: res.daily_study_hours,
+          totalEstimatedHours: res.total_estimated_hours,
+          requiredSkills: res.required_skills,
+          matchedSkills: res.current_matched_skills,
+          missingSkills: res.missing_skills,
+          priorityAreas: res.priority_areas,
+          mode: res.mode,
+          schedule: res.schedule.map((b) => ({
+            period: b.period,
+            title: b.title,
+            focusSkills: b.focus_skills,
+            deliverables: b.deliverables,
+            assessmentCheckpoint: b.assessment_checkpoint,
+            interviewPrep: b.interview_prep,
+            status: b.status,
+          })),
+        });
+      } catch (err) {
+        if (cancelled) return;
+        const base = computeReverseCareerPlan({
+          targetRole,
+          preferredCompanies: companies,
+          currentSkills: studentSkillNames,
+          deadlineMonths,
+          dailyStudyHours: dailyHours,
+        });
+        setPlan({
+          ...base,
+          mode: 'offline_fallback',
+          priorityAreas: base.missingSkills.slice(0, 4),
+        });
+        setErrorMsg(
+          err instanceof Error
+            ? `${err.message} Showing local offline plan.`
+            : 'Backend unavailable. Showing local offline plan.'
+        );
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    profile.fullName,
+    profile.degree,
+    profile.semesterOrYear,
+    profile.projects.length,
+    targetRole,
+    companiesText,
+    studentSkillNames,
+    deadlineMonths,
+    dailyHours,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -51,8 +143,8 @@ export const CareerPlannerPage: React.FC = () => {
             AI Career Goal Planner &amp; Deadline Roadmap
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Works backwards from your internship or placement deadline to schedule skills,
-            projects, assessments, and interviews.
+            Works backwards from your internship or placement deadline via FastAPI to schedule
+            skills, projects, assessments, and interviews.
           </p>
         </div>
         <Link
@@ -63,7 +155,6 @@ export const CareerPlannerPage: React.FC = () => {
         </Link>
       </div>
 
-      {/* Planner Inputs */}
       <div className="glass-panel-3d rounded-2xl p-6 grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -75,9 +166,9 @@ export const CareerPlannerPage: React.FC = () => {
             className="w-full rounded-xl bg-white border border-sky-200 px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:border-[#0284C7]"
           >
             <option>Software Development Engineer</option>
+            <option>Software Developer</option>
             <option>AI/ML Engineer</option>
             <option>Data Analyst</option>
-            <option>Cloud Engineer</option>
           </select>
         </div>
 
@@ -125,13 +216,21 @@ export const CareerPlannerPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Evidence vs Self-Reported Skill Gap Distinction */}
+      {errorMsg && (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 flex items-center gap-2 text-xs text-amber-800">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
       <div className="grid lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 matte-card rounded-2xl p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold text-slate-900">Skill Evidence Check</h2>
             <ScoreBadge
-              score={Math.round((plan.matchedSkills.length / plan.requiredSkills.length) * 100)}
+              score={Math.round(
+                (plan.matchedSkills.length / Math.max(1, plan.requiredSkills.length)) * 100
+              )}
               label="Baseline"
               size="sm"
             />
@@ -179,7 +278,6 @@ export const CareerPlannerPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Reverse Month-Wise Timeline */}
         <div className="lg:col-span-7 matte-card rounded-2xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -192,8 +290,13 @@ export const CareerPlannerPage: React.FC = () => {
                 {plan.preferredCompanies.slice(0, 3).join(', ')}
               </p>
             </div>
-            <span className="px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-[11px] font-mono text-[#0369A1]">
-              Mock Planner Engine
+            <span className="px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-[11px] font-mono text-[#0369A1] inline-flex items-center gap-1.5">
+              {loading && <Loader2 className="w-3 h-3 animate-spin" />}
+              {plan.mode === 'live_llm'
+                ? 'FastAPI Live LLM'
+                : plan.mode === 'mock'
+                ? 'FastAPI Planner Engine'
+                : 'Offline Fallback'}
             </span>
           </div>
 

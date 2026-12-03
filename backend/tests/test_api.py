@@ -171,3 +171,114 @@ def test_realtime_interview_dynamic_turn_and_session_persistence() -> None:
     assert list_res.status_code == 200
     assert len(list_res.json()["sessions"]) >= 1
 
+
+def test_health_profiles_skills_roles_gaps_and_roadmap_e2e() -> None:
+    assert client.get("/").status_code == 200
+    assert client.get("/health").json()["status"] == "healthy"
+    assert client.get("/health/database").json()["status"] == "connected"
+
+    roles_res = client.get("/api/roles/")
+    assert roles_res.status_code == 200
+    roles = roles_res.json()
+    assert len(roles) >= 3
+    role_id = roles[0]["id"]
+
+    rs_res = client.get(f"/api/role-skills/{role_id}")
+    assert rs_res.status_code == 200
+    assert len(rs_res.json()["required_skills"]) >= 3
+
+    import uuid
+
+    unique_email = f"integration_{uuid.uuid4().hex[:8]}@university.edu"
+    create_res = client.post(
+        "/api/profiles/",
+        json={
+            "name": "Integration Tester",
+            "email": unique_email,
+            "degree": "B.Tech CSE",
+            "branch": "AI",
+            "graduation_year": 2027,
+            "target_role": roles[0]["name"],
+        },
+    )
+    assert create_res.status_code == 201
+    profile_id = create_res.json()["id"]
+
+    upd_res = client.put(
+        f"/api/profiles/{profile_id}",
+        json={"branch": "Artificial Intelligence & Systems"},
+    )
+    assert upd_res.status_code == 200
+    assert upd_res.json()["branch"] == "Artificial Intelligence & Systems"
+
+    sync_res = client.post(
+        f"/api/profiles/{profile_id}/skills/sync",
+        json={
+            "skills": [
+                {"name": "Python", "category": "technical", "proficiency": 82},
+                {"name": "SQL", "category": "technical", "proficiency": 70},
+            ]
+        },
+    )
+    assert sync_res.status_code == 200
+
+    skills_res = client.get(f"/api/profiles/{profile_id}/skills")
+    assert skills_res.status_code == 200
+    assert any(s["name"] == "Python" for s in skills_res.json()["skills"])
+
+    gap_res = client.get(f"/api/profiles/{profile_id}/skill-gaps/{role_id}")
+    assert gap_res.status_code == 200
+    assert gap_res.json()["total_skills_required"] >= 3
+
+    rm_res = client.post(f"/api/roadmaps/generate/{profile_id}/{role_id}")
+    assert rm_res.status_code == 200
+    roadmap_id = rm_res.json()["roadmap_id"]
+
+    rm_list = client.get(f"/api/roadmaps/profile/{profile_id}")
+    assert rm_list.status_code == 200
+    assert rm_list.json()["total"] >= 1
+    assert rm_list.json()["roadmaps"][0]["roadmap_id"] == roadmap_id
+
+
+def test_resume_rejects_unsupported_and_corrupt_files_and_mentor_chat() -> None:
+    bad_ext = client.post(
+        "/api/resume/analyze",
+        files={"file": ("notes.txt", b"Python SQL React", "text/plain")},
+    )
+    assert bad_ext.status_code == 400
+
+    empty_pdf = client.post(
+        "/api/resume/analyze",
+        files={"file": ("empty.pdf", b"", "application/pdf")},
+    )
+    assert empty_pdf.status_code == 400
+
+    corrupt_docx = client.post(
+        "/api/resume/analyze",
+        files={
+            "file": (
+                "corrupt.docx",
+                b"not-a-valid-zip-docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert corrupt_docx.status_code == 422
+
+    mentor_res = client.post(
+        "/api/mentor/chat",
+        json={
+            "message": "What should I learn next for AI/ML?",
+            "student_name": "Alex Johnson",
+            "target_role": "AI/ML Engineer",
+            "current_skills": ["Python", "SQL"],
+            "matched_skills": ["Python", "SQL"],
+            "missing_skills": ["Deep Learning", "Docker"],
+        },
+    )
+    assert mentor_res.status_code == 200
+    assert mentor_res.json()["mode"] == "local_context"
+    assert "Deep Learning" in mentor_res.json()["reply"]
+    assert client.get("/api/projects/submissions/alex-johnson").status_code == 200
+
+

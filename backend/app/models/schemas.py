@@ -96,6 +96,7 @@ class ProjectBrief(BaseModel):
 
 
 class ProjectSubmissionRequest(BaseModel):
+    student_id: str = "alex-johnson"
     project_id: str
     project_title: str
     github_url: str
@@ -242,4 +243,30 @@ class InterviewSessionSaveRequest(BaseModel):
     student_id: str
     report: dict
     focus_events: list[FocusEvent] = Field(default_factory=list)
+
+
+class MentorChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class MentorChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    student_name: str = "Alex Johnson"
+    target_role: str = "Software Development Engineer"
+    current_skills: list[str] = Field(default_factory=list)
+    matched_skills: list[str] = Field(default_factory=list)
+    missing_skills: list[str] = Field(default_factory=list)
+    resume_summary: str = ""
+    recent_interview_summary: str = ""
+    history: list[MentorChatMessage] = Field(default_factory=list)
+
+
+class MentorChatResponse(BaseModel):
+    reply: str
+    mode: Literal["live_llm", "local_context"]
+    action_label: str | None = None
+    action_route: str | None = None
+    note: str | None = None
+
 

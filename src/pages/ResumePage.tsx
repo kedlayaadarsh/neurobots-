@@ -1,6 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useDropzone } from 'react-dropzone';
+import { FileRejection, useDropzone } from 'react-dropzone';
 import {
   AlertTriangle,
   ArrowRight,
@@ -14,33 +14,55 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useSkillSight } from '../context/SkillSightContext';
-import { simulateResumeAnalysis } from '../services/resumeService';
+import { analyzeResumeWithBackend, simulateResumeAnalysis } from '../services/resumeService';
 import { ScoreBadge } from '../components/common/ScoreBadge';
 
 export const ResumePage: React.FC = () => {
   const {
     profile,
+    updateProfile,
     resumeAnalysis,
     setResumeAnalysis,
     setResumeTransferredToExplorer,
     pushToast,
   } = useSkillSight();
   const [analyzing, setAnalyzing] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const navigate = useNavigate();
 
   const onDrop = useCallback(
-    async (acceptedFiles: File[]) => {
+    async (acceptedFiles: File[], fileRejections: FileRejection[]) => {
+      if (fileRejections.length > 0 && acceptedFiles.length === 0) {
+        const msg =
+          fileRejections[0]?.errors?.[0]?.message ||
+          'Unsupported file type. Please upload a PDF or DOCX resume.';
+        setUploadError(msg);
+        pushToast({ title: 'Unsupported File', description: msg, variant: 'error' });
+        return;
+      }
+
       const file = acceptedFiles[0];
       if (!file) return;
+      setUploadError(null);
       setAnalyzing(true);
-      const result = await simulateResumeAnalysis(file, profile);
-      setResumeAnalysis(result);
-      setAnalyzing(false);
-      pushToast({
-        title: 'Resume Analysis Complete',
-        description: `Extracted ${result.extractedTechnicalSkills.length} technical skills from ${file.name}.`,
-        variant: 'success',
-      });
+      try {
+        const result = await analyzeResumeWithBackend(file, profile);
+        setResumeAnalysis(result);
+        pushToast({
+          title: 'Resume Extracted via FastAPI',
+          description: `Detected ${result.extractedTechnicalSkills.length} technical skill(s) from ${file.name} (${result.extractorUsed}).`,
+          variant: 'success',
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not extract readable text from this resume file.';
+        setUploadError(msg);
+        pushToast({ title: 'Resume Extraction Failed', description: msg, variant: 'error' });
+      } finally {
+        setAnalyzing(false);
+      }
     },
     [profile, setResumeAnalysis, pushToast]
   );
@@ -55,6 +77,7 @@ export const ResumePage: React.FC = () => {
   });
 
   const handleSampleSimulate = async () => {
+    setUploadError(null);
     const mockFile = new File(['sample'], 'Alex_Johnson_AI_ML_Resume_v2.pdf', {
       type: 'application/pdf',
     });
@@ -63,9 +86,32 @@ export const ResumePage: React.FC = () => {
     setResumeAnalysis(result);
     setAnalyzing(false);
     pushToast({
-      title: 'Simulated New Resume Parse',
-      description: 'Updated extraction metrics from sample PDF.',
+      title: 'Demo Sample Loaded',
+      description: 'Showing sample preview (upload a real PDF/DOCX for backend parsing).',
       variant: 'info',
+    });
+  };
+
+  const handleSyncSkillsToProfile = () => {
+    if (resumeAnalysis.extractedTechnicalSkills.length === 0) return;
+    updateProfile((prev) => {
+      const existingNames = new Set(prev.skills.map((s) => s.name.toLowerCase()));
+      const additions = resumeAnalysis.extractedTechnicalSkills
+        .filter((name) => !existingNames.has(name.toLowerCase()))
+        .map((name) => ({
+          id: `sk-${name.toLowerCase().replace(/\W+/g, '-')}`,
+          name,
+          category: 'technical' as const,
+          proficiency: 65,
+          verifiedBy: ['resume' as const],
+          lastUpdated: 'Just now',
+        }));
+      return { ...prev, skills: [...prev.skills, ...additions] };
+    });
+    pushToast({
+      title: 'Skills Synced to Profile',
+      description: `Added extracted skills from ${resumeAnalysis.fileName} to your SkillSight profile & database.`,
+      variant: 'success',
     });
   };
 
@@ -87,22 +133,31 @@ export const ResumePage: React.FC = () => {
             Resume Intelligence
           </span>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 mt-0.5">
-            Simulated Resume Extraction &amp; Role Readiness
+            Resume Extraction &amp; Role Readiness
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Upload a PDF or DOCX resume to inspect extracted skills, structure diagnostics, and
-            missing signals.
+            Upload a real PDF or DOCX resume to extract text via FastAPI (PyMuPDF / python-docx),
+            detect skills, and inspect structural diagnostics.
           </p>
         </div>
 
-        <button
-          onClick={handleCompareWithCareer}
-          className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-xs sm:text-sm font-semibold text-white hover:opacity-95 transition-opacity inline-flex items-center gap-2 shrink-0 shadow-sm"
-        >
-          <Compass className="w-4 h-4" />
-          <span>Compare With Career</span>
-          <ArrowRight className="w-4 h-4" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            onClick={handleSyncSkillsToProfile}
+            disabled={resumeAnalysis.extractedTechnicalSkills.length === 0}
+            className="px-4 py-2.5 rounded-xl bg-white border border-sky-200 text-xs font-semibold text-[#0369A1] hover:border-[#0284C7] disabled:opacity-50"
+          >
+            Sync Skills to Profile
+          </button>
+          <button
+            onClick={handleCompareWithCareer}
+            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-xs sm:text-sm font-semibold text-white hover:opacity-95 transition-opacity inline-flex items-center gap-2 shadow-sm"
+          >
+            <Compass className="w-4 h-4" />
+            <span>Compare With Career</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <div className="grid lg:grid-cols-12 gap-5">
@@ -120,8 +175,8 @@ export const ResumePage: React.FC = () => {
               {analyzing ? (
                 <div className="py-4 flex flex-col items-center gap-2">
                   <Loader2 className="w-8 h-8 text-[#0284C7] animate-spin" />
-                  <p className="text-sm font-semibold text-slate-900">Running simulated extraction…</p>
-                  <p className="text-xs text-slate-500">Mapping sections, skills, and project metrics</p>
+                  <p className="text-sm font-semibold text-slate-900">Extracting resume via FastAPI…</p>
+                  <p className="text-xs text-slate-500">Parsing text, skills, links, and section metrics</p>
                 </div>
               ) : (
                 <>
@@ -130,11 +185,18 @@ export const ResumePage: React.FC = () => {
                     Drag &amp; drop PDF or DOCX resume
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    or click to browse local files (client-side simulation)
+                    or click to browse local files (parsed on backend via PyMuPDF / python-docx)
                   </p>
                 </>
               )}
             </div>
+
+            {uploadError && (
+              <div className="mt-3 p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+                <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{uploadError}</span>
+              </div>
+            )}
 
             <div className="mt-4 flex items-center justify-between text-xs">
               <div className="flex items-center gap-2 text-slate-700">
@@ -148,7 +210,7 @@ export const ResumePage: React.FC = () => {
                 onClick={handleSampleSimulate}
                 className="text-[#0284C7] hover:underline font-semibold"
               >
-                Re-simulate sample
+                Load demo sample
               </button>
             </div>
           </div>
@@ -172,8 +234,9 @@ export const ResumePage: React.FC = () => {
             </div>
             <p className="text-[11px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
               <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0284C7]" />
-              Simulated frontend diagnostics only — does not certify external ATS parsing or
-              recruiter screening outcomes.
+              {resumeAnalysis.isSimulatedFallback
+                ? 'Demo sample preview loaded — upload a PDF or DOCX file for real backend extraction.'
+                : `Parsed via backend (${resumeAnalysis.extractorUsed || 'PyMuPDF / python-docx'}). Keywords do not prove mastery without project or interview validation.`}
             </p>
           </div>
         </div>

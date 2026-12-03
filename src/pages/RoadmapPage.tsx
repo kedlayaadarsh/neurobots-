@@ -26,7 +26,14 @@ export const RoadmapPage: React.FC = () => {
     setPrimaryCareer,
     primaryEvaluation,
     pushToast,
+    backendStatus,
+    backendRoadmap,
+    generateBackendRoadmap,
+    toggleBackendTaskStatus,
   } = useSkillSight();
+
+  const [generatingDbRoadmap, setGeneratingDbRoadmap] = useState(false);
+  const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
 
   const [levelFilter, setLevelFilter] = useState<'All' | SkillLevel>('All');
   const [viewMode, setViewMode] = useState<'tree' | 'cards'>('tree');
@@ -142,13 +149,121 @@ export const RoadmapPage: React.FC = () => {
             />
           </div>
         </div>
-        <Link
-          to="/simulator"
-          className="text-xs font-semibold text-[#0284C7] hover:underline shrink-0"
-        >
-          Simulate faster pace →
-        </Link>
+        <div className="flex items-center gap-3 shrink-0">
+          {backendStatus.connected && (
+            <button
+              type="button"
+              disabled={generatingDbRoadmap}
+              onClick={async () => {
+                setGeneratingDbRoadmap(true);
+                try {
+                  await generateBackendRoadmap();
+                  pushToast({
+                    title: 'Database Roadmap Synced',
+                    description: 'Generated and persisted SQL roadmap tasks in FastAPI.',
+                    variant: 'success',
+                  });
+                } catch (err) {
+                  pushToast({
+                    title: 'Roadmap Generation Failed',
+                    description: err instanceof Error ? err.message : 'Unable to generate roadmap.',
+                    variant: 'error',
+                  });
+                } finally {
+                  setGeneratingDbRoadmap(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-xl bg-white border border-sky-200 text-xs font-semibold text-[#0369A1] hover:border-[#0284C7] disabled:opacity-60"
+            >
+              {generatingDbRoadmap
+                ? 'Saving to DB…'
+                : backendRoadmap
+                ? 'Regenerate SQL Roadmap'
+                : 'Generate SQL Roadmap'}
+            </button>
+          )}
+          <Link
+            to="/simulator"
+            className="text-xs font-semibold text-[#0284C7] hover:underline shrink-0"
+          >
+            Simulate faster pace →
+          </Link>
+        </div>
       </div>
+
+      {backendStatus.connected && backendRoadmap && (
+        <div className="matte-card rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[11px] font-mono uppercase tracking-wider text-[#0284C7]">
+                Persisted SQL Roadmap ({backendStatus.databaseBackend})
+              </span>
+              <h2 className="text-sm font-bold text-slate-900">
+                {backendRoadmap.title} — {backendRoadmap.progress_summary.completed_tasks}/
+                {backendRoadmap.progress_summary.total_tasks} tasks (
+                {backendRoadmap.progress_summary.completion_percentage}%)
+              </h2>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700 capitalize">
+              {backendRoadmap.status}
+            </span>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-3">
+            {backendRoadmap.plan.slice(0, 4).map((step) => (
+              <div
+                key={`${step.step}-${step.skill}`}
+                className="p-3.5 rounded-xl bg-[#F4F9FC] border border-sky-100 space-y-2"
+              >
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-900">
+                    Step {step.step}: {step.skill}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#0284C7]">
+                    Gap {step.gap}% · {step.status}
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {step.tasks.map((task) => {
+                    const done = task.status === 'completed';
+                    return (
+                      <button
+                        key={task.task_id}
+                        type="button"
+                        disabled={updatingTaskId === task.task_id}
+                        onClick={async () => {
+                          setUpdatingTaskId(task.task_id);
+                          try {
+                            await toggleBackendTaskStatus(
+                              backendRoadmap.roadmap_id,
+                              task.task_id,
+                              done ? 'pending' : 'completed'
+                            );
+                          } finally {
+                            setUpdatingTaskId(null);
+                          }
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-2 transition-colors ${
+                          done
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800 line-through'
+                            : 'bg-white border-sky-100 text-slate-700 hover:border-[#0284C7]'
+                        }`}
+                      >
+                        {done ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <Circle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <span className="truncate">{task.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {filteredPhases.length === 0 ? (
         <div className="matte-card rounded-2xl p-8 text-center">

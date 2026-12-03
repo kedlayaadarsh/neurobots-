@@ -6,6 +6,7 @@ import {
   InterviewTypeOption,
 } from '../types';
 import { CAREER_BY_ID } from '../data/mockCareers';
+import { apiRequest } from './apiClient';
 
 export interface RealtimeInterviewSetup {
   studentId: string;
@@ -41,10 +42,6 @@ export interface TurnEvaluationResult {
   nextQuestion: DynamicQuestion;
   engineSource: 'FastAPI Backend' | 'Browser Adaptive Fallback';
 }
-
-const API_BASE =
-  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ??
-  'http://127.0.0.1:8000';
 
 const LOCAL_QUESTION_POOL: Record<string, Omit<DynamicQuestion, 'isFollowUp'>[]> = {
   Technical: [
@@ -178,13 +175,21 @@ export async function startRealtimeSession(setup: RealtimeInterviewSetup): Promi
   engineSource: 'FastAPI Backend' | 'Browser Adaptive Fallback';
 }> {
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2200);
-    const res = await fetch(`${API_BASE}/api/interview/start`, {
+    const data = await apiRequest<{
+      session_id: string;
+      opening_greeting: string;
+      first_question: {
+        id: string;
+        prompt: string;
+        category: string;
+        difficulty: InterviewDifficulty;
+        expected_concepts: string[];
+        is_follow_up?: boolean;
+      };
+    }>('/api/interview/start', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
+      timeoutMs: 4000,
+      body: {
         student_id: setup.studentId,
         student_name: setup.studentName,
         interview_type: setup.interviewType,
@@ -199,25 +204,21 @@ export async function startRealtimeSession(setup: RealtimeInterviewSetup): Promi
         custom_focus: setup.customFocus,
         student_skills: setup.studentSkills,
         skill_gaps: setup.skillGaps,
-      }),
+      },
     });
-    window.clearTimeout(timer);
-    if (res.ok) {
-      const data = await res.json();
-      return {
-        sessionId: data.session_id,
-        greeting: data.opening_greeting,
-        firstQuestion: {
-          id: data.first_question.id,
-          prompt: data.first_question.prompt,
-          category: data.first_question.category,
-          difficulty: data.first_question.difficulty,
-          expectedConcepts: data.first_question.expected_concepts,
-          isFollowUp: Boolean(data.first_question.is_follow_up),
-        },
-        engineSource: 'FastAPI Backend',
-      };
-    }
+    return {
+      sessionId: data.session_id,
+      greeting: data.opening_greeting,
+      firstQuestion: {
+        id: data.first_question.id,
+        prompt: data.first_question.prompt,
+        category: data.first_question.category,
+        difficulty: data.first_question.difficulty,
+        expectedConcepts: data.first_question.expected_concepts,
+        isFollowUp: Boolean(data.first_question.is_follow_up),
+      },
+      engineSource: 'FastAPI Backend',
+    };
   } catch {
     // Graceful browser adaptive fallback when FastAPI isn't running locally
   }
@@ -289,13 +290,30 @@ export async function evaluateRealtimeTurn(params: {
   } = params;
 
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2800);
-    const res = await fetch(`${API_BASE}/api/interview/turn`, {
+    const data = await apiRequest<{
+      overall_turn_score: number;
+      relevance_score: number;
+      clarity_score: number;
+      structure_score: number;
+      correctness_score: number;
+      problem_solving_score: number;
+      complexity_score: number;
+      missing_concepts: string[];
+      feedback_bullets: string[];
+      suggested_improvement: string;
+      next_difficulty: InterviewDifficulty;
+      next_question: {
+        id: string;
+        prompt: string;
+        category: string;
+        difficulty: InterviewDifficulty;
+        expected_concepts: string[];
+        is_follow_up?: boolean;
+      };
+    }>('/api/interview/turn', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
+      timeoutMs: 6000,
+      body: {
         session_id: sessionId,
         setup: {
           student_id: setup.studentId,
@@ -323,49 +341,45 @@ export async function evaluateRealtimeTurn(params: {
         duration_seconds: durationSeconds,
         asked_question_ids: askedIds,
         previous_scores: previousScores,
-      }),
+      },
     });
-    window.clearTimeout(timer);
 
-    if (res.ok) {
-      const data = await res.json();
-      const turn: InterviewTurn = {
-        id: `turn-${Date.now()}`,
-        questionId: currentQuestion.id,
-        questionPrompt: currentQuestion.prompt,
-        category: currentQuestion.category,
-        answerText,
-        inputMode,
-        durationSeconds,
-        answerScore: data.overall_turn_score,
-        relevanceScore: data.relevance_score,
-        clarityScore: data.clarity_score,
-        structureScore: data.structure_score,
-        correctnessScore: data.correctness_score,
-        problemSolvingScore: data.problem_solving_score,
-        complexityScore: data.complexity_score,
-        missingConcepts: data.missing_concepts,
-        isFollowUp: currentQuestion.isFollowUp,
-        feedbackBullets: data.feedback_bullets,
-        suggestedImprovement: data.suggested_improvement,
-        identifiedGapSkill: data.missing_concepts?.[0]
-          ? String(data.missing_concepts[0]).toUpperCase()
-          : undefined,
-      };
-      return {
-        turn,
-        nextDifficulty: data.next_difficulty,
-        nextQuestion: {
-          id: data.next_question.id,
-          prompt: data.next_question.prompt,
-          category: data.next_question.category,
-          difficulty: data.next_question.difficulty,
-          expectedConcepts: data.next_question.expected_concepts,
-          isFollowUp: Boolean(data.next_question.is_follow_up),
-        },
-        engineSource: 'FastAPI Backend',
-      };
-    }
+    const turn: InterviewTurn = {
+      id: `turn-${Date.now()}`,
+      questionId: currentQuestion.id,
+      questionPrompt: currentQuestion.prompt,
+      category: currentQuestion.category,
+      answerText,
+      inputMode,
+      durationSeconds,
+      answerScore: data.overall_turn_score,
+      relevanceScore: data.relevance_score,
+      clarityScore: data.clarity_score,
+      structureScore: data.structure_score,
+      correctnessScore: data.correctness_score,
+      problemSolvingScore: data.problem_solving_score,
+      complexityScore: data.complexity_score,
+      missingConcepts: data.missing_concepts,
+      isFollowUp: currentQuestion.isFollowUp,
+      feedbackBullets: data.feedback_bullets,
+      suggestedImprovement: data.suggested_improvement,
+      identifiedGapSkill: data.missing_concepts?.[0]
+        ? String(data.missing_concepts[0]).toUpperCase()
+        : undefined,
+    };
+    return {
+      turn,
+      nextDifficulty: data.next_difficulty,
+      nextQuestion: {
+        id: data.next_question.id,
+        prompt: data.next_question.prompt,
+        category: data.next_question.category,
+        difficulty: data.next_question.difficulty,
+        expectedConcepts: data.next_question.expected_concepts,
+        isFollowUp: Boolean(data.next_question.is_follow_up),
+      },
+      engineSource: 'FastAPI Backend',
+    };
   } catch {
     // Fallback to browser adaptive evaluator
   }
@@ -583,10 +597,9 @@ export async function finalizeRealtimeReport(params: {
 
   // Persist to FastAPI/SQLAlchemy when running
   try {
-    await fetch(`${API_BASE}/api/interview/sessions`, {
+    await apiRequest('/api/interview/sessions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: {
         session_id: sessionId,
         student_id: setup.studentId,
         report,
@@ -595,7 +608,7 @@ export async function finalizeRealtimeReport(params: {
           event_type: e.eventType,
           detail: e.detail,
         })),
-      }),
+      },
     });
   } catch {
     // LocalSkillSightContext persists in localStorage

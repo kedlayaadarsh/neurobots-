@@ -16,7 +16,7 @@ import { useSkillSight } from '../context/SkillSightContext';
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { setDemoMode, pushToast, switchProfile } = useSkillSight();
+  const { setDemoMode, pushToast, switchProfile, createAndSwitchProfile } = useSkillSight();
 
   const [authMethod, setAuthMethod] = useState<'otp' | 'email'>('otp');
   const [emailMode, setEmailMode] = useState<'signin' | 'signup'>('signin');
@@ -61,17 +61,24 @@ export const LoginPage: React.FC = () => {
     navigate('/dashboard');
   };
 
-  const handleEmailSubmit = (e: React.FormEvent) => {
+  const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.includes('@') || password.length < 4) {
       setError('Please enter a valid email address and password (min 4 characters).');
       return;
     }
     setError('');
-    setDemoMode(true);
+    if (emailMode === 'signup' || email.trim().toLowerCase() !== 'alex.johnson@university.edu') {
+      await createAndSwitchProfile({
+        fullName: fullName.trim() || email.split('@')[0],
+        email: email.trim(),
+      });
+    } else {
+      setDemoMode(true);
+    }
     pushToast({
-      title: emailMode === 'signin' ? 'Signed in to SkillSight' : 'Account Created (Frontend Demo)',
-      description: 'Loaded personalized workspace state.',
+      title: emailMode === 'signin' ? 'Signed in to SkillSight' : 'Student Profile Saved',
+      description: 'Synced student workspace with FastAPI backend.',
       variant: 'success',
     });
     navigate(emailMode === 'signup' ? '/onboarding' : '/dashboard');
