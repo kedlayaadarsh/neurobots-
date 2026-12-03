@@ -14,7 +14,9 @@ class Settings:
     environment: str = os.getenv("ENVIRONMENT", "development")
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./skillsight.db")
     supabase_url: str = os.getenv("SUPABASE_URL", "")
-    llm_api_key: str = os.getenv("LLM_API_KEY", "")
+    # OPENAI_API_KEY is accepted as a convenience for local mock-interview setup;
+    # LLM_API_KEY remains the project-wide setting and takes precedence.
+    llm_api_key: str = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY", "")
     llm_model: str = os.getenv("LLM_MODEL", "gpt-4o-mini")
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
     enable_public_job_feeds: bool = os.getenv("ENABLE_PUBLIC_JOB_FEEDS", "false").lower() == "true"

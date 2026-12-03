@@ -267,6 +267,11 @@ export interface InterviewReport {
   suggestedImprovements: string[];
   turns: InterviewTurn[];
   roadmapUpdated: boolean;
+  reportVerification?: {
+    status: 'verified' | 'needs_review' | 'unavailable';
+    issuesFound: string[];
+    message?: string;
+  };
 }
 
 export interface ToastMessage {

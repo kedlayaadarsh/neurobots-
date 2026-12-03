@@ -531,7 +531,7 @@ export async function finalizeRealtimeReport(params: {
   const hiddenCount = focusEvents.filter((e) => e.eventType === 'hidden').length;
   const blurCount = focusEvents.filter((e) => e.eventType === 'blur').length;
 
-  const report: InterviewReport = {
+  let report: InterviewReport = {
     id: sessionId,
     careerId: setup.targetCareerId,
     careerTitle: setup.targetRole,
@@ -553,10 +553,8 @@ export async function finalizeRealtimeReport(params: {
       wordsPerMinute: wpm,
       paceLabel: wpm > 155 ? 'Fast' : wpm < 115 ? 'Measured' : 'Optimal',
       fillerWordCount,
-      pauseBalanceLabel: turns.some((t) => t.inputMode === 'live-speech')
-        ? 'Measured from live Web Speech transcript timing'
-        : 'Measured from text response timing',
-      isSimulated: !turns.some((t) => t.inputMode === 'live-speech'),
+      pauseBalanceLabel: 'Pause timing is not available from the current browser transcript pipeline.',
+      isSimulated: true,
     },
     focusSummary: {
       hiddenCount,
@@ -580,6 +578,83 @@ export async function finalizeRealtimeReport(params: {
     turns,
     roadmapUpdated: false,
   };
+
+  // Ask the backend to score the completed transcript and independently check
+  // its evidence. If live analysis is disabled or unavailable, keep the
+  // existing transparent heuristic report and mark that clearly.
+  try {
+    const response = await fetch(`${API_BASE}/api/interview/report/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        setup: {
+          student_id: setup.studentId,
+          student_name: setup.studentName,
+          interview_type: setup.interviewType,
+          target_role: setup.targetRole,
+          experience_level: setup.experienceLevel,
+          duration_minutes: setup.durationMinutes,
+          difficulty: setup.difficulty,
+          programming_language: setup.programmingLanguage,
+          company_name: setup.companyName,
+          resume_summary: setup.resumeSummary,
+          job_description_summary: setup.jobDescription,
+          custom_focus: setup.customFocus,
+          student_skills: setup.studentSkills,
+          skill_gaps: setup.skillGaps,
+        },
+        report,
+      }),
+    });
+    if (response.ok) {
+      const result = await response.json();
+      if (result.available && result.report) {
+        const scored = result.report;
+        report = {
+          ...report,
+          overallScore: scored.scores.overall,
+          technicalKnowledgeScore: scored.scores.technical_knowledge,
+          answerRelevanceScore: scored.scores.answer_relevance,
+          communicationClarityScore: scored.scores.communication_clarity,
+          answerStructureScore: scored.scores.answer_structure,
+          strongestResponses: scored.strengths.map((item: { question: string; evidence: string; reason: string; score: number }) => ({
+            question: item.question,
+            whyStrong: `${item.reason} Evidence: “${item.evidence}”`,
+            score: item.score,
+          })),
+          weakestResponses: scored.weaknesses.map((item: { question: string; evidence: string; issue: string; action: string; score: number }) => ({
+            question: item.question,
+            gap: `${item.issue} Evidence: “${item.evidence}” Try: ${item.action}`,
+            score: item.score,
+          })),
+          suggestedImprovements: scored.improvements,
+          engineMode: `${engineSource} + AI report analyzer`,
+          reportVerification: {
+            status: result.approved ? 'verified' : 'needs_review',
+            issuesFound: result.issues_found ?? [],
+          },
+        };
+      } else {
+        report.reportVerification = {
+          status: 'unavailable',
+          issuesFound: [],
+          message: result.notice ?? 'AI report analysis is unavailable; showing transcript-based heuristic scores.',
+        };
+      }
+    } else {
+      report.reportVerification = {
+        status: 'unavailable',
+        issuesFound: [],
+        message: 'AI report analysis is unavailable; showing transcript-based heuristic scores.',
+      };
+    }
+  } catch {
+    report.reportVerification = {
+      status: 'unavailable',
+      issuesFound: [],
+      message: 'Could not reach the report analyzer; showing transcript-based heuristic scores.',
+    };
+  }
 
   // Persist to FastAPI/SQLAlchemy when running
   try {

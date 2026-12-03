@@ -38,6 +38,7 @@ from .models.schemas import (
     InterviewStartResponse,
     InterviewTurnEvaluateRequest,
     InterviewTurnEvaluation,
+    InterviewReportAnalysisRequest,
     JobMatchAssessment,
     ProjectBrief,
     ProjectEvaluationResponse,
@@ -50,6 +51,7 @@ from .services.interview_engine import (
     build_personalized_first_question,
     evaluate_turn_and_generate_next,
 )
+from .services.interview_report_analyzer import analyze_interview_report
 from .services.job_service import assess_job_match, fetch_opportunities
 from .services.planner_service import generate_reverse_plan_with_optional_llm
 from .services.resource_service import (
@@ -165,6 +167,12 @@ async def evaluate_realtime_interview_turn(
     return await evaluate_turn_and_generate_next(req)
 
 
+@app.post("/api/interview/report/analyze")
+async def analyze_interview_report_endpoint(req: InterviewReportAnalysisRequest) -> dict:
+    """Score a completed transcript and audit every report claim against its evidence."""
+    return await analyze_interview_report(req.setup.model_dump(), req.report)
+
+
 @app.post("/api/interview/sessions")
 def persist_interview_session(req: InterviewSessionSaveRequest) -> dict:
     init_db()
@@ -195,100 +203,24 @@ def fetch_progress(student_id: str) -> dict:
     init_db()
     data = load_student_progress(student_id)
     return {"student_id": student_id, "data": data}
-=======
 
-import logging
-
-from fastapi import FastAPI, HTTPException
-from sqlalchemy import text
-from app.api.profiles import router as profiles_router
-from app.api.skills import router as skills_router
-from app.core.database import engine
-from app.api.roles import router as roles_router
-from app.api.role_skills import router as role_skills_router
-from app.api.skill_gaps import router as skill_gaps_router
-from app.api.resumes import router as resumes_router
-from app.api.roadmaps import router as roadmaps_router
-
-logger = logging.getLogger(__name__)
-
-
-app = FastAPI(
-    title="SkillPath AI API",
-    description="AI Career Mentor for Engineering Students",
-    version="1.0.0"
-)
-app.include_router(profiles_router)
-app.include_router(skills_router)
-app.include_router(roles_router)
-app.include_router(role_skills_router)
-app.include_router(skill_gaps_router)
-app.include_router(resumes_router)
-app.include_router(roadmaps_router)
 
 @app.get("/")
-def home():
-    return {
-        "message": "Welcome to SkillPath AI",
-        "status": "running"
-    }
+def home() -> dict[str, str]:
+    return {"message": "SkillSight Career-to-Employment Intelligence API", "status": "running"}
 
 
 @app.get("/health")
-def health():
-    return {
-        "status": "healthy",
-        "application": "SkillPath AI"
-    }
+def health() -> dict[str, str]:
+    return {"status": "healthy", "application": "SkillSight"}
 
 
 @app.get("/health/database")
-def database_health():
+def database_health() -> dict[str, str]:
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
-
-        return {
-            "status": "connected",
-            "database": "Supabase PostgreSQL"
-        }
-
-    except Exception as e:
-        logger.exception("Database connection health check failed: %r", e)
-        raise HTTPException(
-            status_code=503,
-            detail="Database connection failed. Check backend logs."
-        )
-        @app.get("/")
-def home():
-    return {
-        "message": "Welcome to SkillPath AI",
-        "status": "running"
-    }
-
-
-@app.get("/health")
-def health():
-    return {
-        "status": "healthy",
-        "application": "SkillPath AI"
-    }
-
-
-@app.get("/health/database")
-def database_health():
-    try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-
-        return {
-            "status": "connected",
-            "database": "Supabase PostgreSQL"
-        }
-
-    except Exception as e:
-        logger.exception("Database connection health check failed: %r", e)
-        raise HTTPException(
-            status_code=503,
-            detail="Database connection failed. Check backend logs."
-        )
+        return {"status": "connected"}
+    except Exception as exc:
+        logger.exception("Database connection health check failed")
+        raise HTTPException(status_code=503, detail="Database connection failed. Check backend logs.") from exc

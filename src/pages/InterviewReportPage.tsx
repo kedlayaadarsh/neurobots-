@@ -89,6 +89,50 @@ export const InterviewReportPage: React.FC = () => {
         </div>
       </div>
 
+      {activeReport.reportVerification && (
+        <section
+          className={`rounded-2xl border p-4 sm:p-5 ${
+            activeReport.reportVerification.status === 'verified'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : activeReport.reportVerification.status === 'needs_review'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-sky-50 border-sky-200 text-slate-800'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            {activeReport.reportVerification.status === 'verified' ? (
+              <CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0" />
+            ) : activeReport.reportVerification.status === 'needs_review' ? (
+              <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0" />
+            ) : (
+              <Info className="w-5 h-5 mt-0.5 shrink-0" />
+            )}
+            <div>
+              <h2 className="text-sm font-semibold">
+                {activeReport.reportVerification.status === 'verified'
+                  ? 'AI report analyzer: evidence checked'
+                  : activeReport.reportVerification.status === 'needs_review'
+                    ? 'AI report analyzer: review recommended'
+                    : 'AI report analyzer unavailable'}
+              </h2>
+              <p className="text-xs mt-1 leading-relaxed">
+                {activeReport.reportVerification.message ??
+                  (activeReport.reportVerification.status === 'verified'
+                    ? 'The report was checked against the interview transcript.'
+                    : 'The analyzer found claims that need human review.')}
+              </p>
+              {activeReport.reportVerification.issuesFound.length > 0 && (
+                <ul className="list-disc pl-5 mt-2 text-xs space-y-1">
+                  {activeReport.reportVerification.issuesFound.map((issue, index) => (
+                    <li key={`${index}-${issue}`}>{issue}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
       <div className="grid lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 glass-panel-3d rounded-2xl p-6 flex flex-col justify-between">
           <div className="flex items-start justify-between">

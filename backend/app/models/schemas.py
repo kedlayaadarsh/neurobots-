@@ -243,3 +243,8 @@ class InterviewSessionSaveRequest(BaseModel):
     report: dict
     focus_events: list[FocusEvent] = Field(default_factory=list)
 
+
+class InterviewReportAnalysisRequest(BaseModel):
+    setup: InterviewSetupRequest
+    report: dict
+
