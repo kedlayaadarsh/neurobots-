@@ -7,7 +7,7 @@ export const ToastContainer: React.FC = () => {
   const { toasts, dismissToast } = useSkillSight();
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0">
+    <div className="fixed bottom-36 lg:bottom-24 right-5 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0">
       <AnimatePresence>
         {toasts.map((toast) => {
           const Icon =

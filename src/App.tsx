@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { SkillSightProvider } from './context/SkillSightContext';
 import { ToastContainer } from './components/common/ToastContainer';
+import { SheruBhaiChatbot } from './components/common/SheruBhaiChatbot';
 import { AppShell } from './components/layout/AppShell';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
@@ -39,6 +40,7 @@ export const App: React.FC = () => {
 
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <SheruBhaiChatbot />
         <ToastContainer />
       </BrowserRouter>
     </SkillSightProvider>
