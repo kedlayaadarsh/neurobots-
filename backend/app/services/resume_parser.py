@@ -1,11 +1,12 @@
 
-import fitz
-from docx import Document
 from io import BytesIO
+
+import pymupdf
+from docx import Document
 
 
 def extract_pdf_text(file_bytes: bytes) -> str:
-    document = fitz.open(
+    document = pymupdf.open(
         stream=file_bytes,
         filetype="pdf"
     )

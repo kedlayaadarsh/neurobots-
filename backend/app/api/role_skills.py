@@ -1,4 +1,6 @@
 
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -15,7 +17,7 @@ router = APIRouter(
 
 @router.get("/{role_id}")
 def get_role_skills(
-    role_id: str,
+    role_id: UUID,
     db: Session = Depends(get_db)
 ):
     role = db.query(CareerRole).filter(

@@ -1,4 +1,6 @@
 
+import logging
+
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from app.api.profiles import router as profiles_router
@@ -9,6 +11,8 @@ from app.api.role_skills import router as role_skills_router
 from app.api.skill_gaps import router as skill_gaps_router
 from app.api.resumes import router as resumes_router
 from app.api.roadmaps import router as roadmaps_router
+
+logger = logging.getLogger(__name__)
 
 
 app = FastAPI(
@@ -52,7 +56,7 @@ def database_health():
         }
 
     except Exception as e:
-        print("DATABASE CONNECTION ERROR:", repr(e))
+        logger.exception("Database connection health check failed: %r", e)
         raise HTTPException(
             status_code=503,
             detail="Database connection failed. Check backend logs."
