@@ -2,10 +2,10 @@ import React, { useMemo, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell,
+  Briefcase,
+  ChevronDown,
+  ChevronRight,
   Compass,
-  FileSearch,
-  FlaskConical,
-  GitBranch,
   LayoutDashboard,
   Map,
   Menu,
@@ -16,25 +16,88 @@ import {
   RotateCcw,
   Search,
   Sparkles,
-  TrendingUp,
   UserCheck,
-  UserCog,
   X,
 } from 'lucide-react';
 import { useSkillSight } from '../../context/SkillSightContext';
 import { BrandMark } from '../common/BrandMark';
 import { ConfirmDialog } from '../common/ScoreBadge';
 
-const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Overview', icon: LayoutDashboard },
-  { to: '/resume', label: 'Resume Intelligence', icon: FileSearch },
-  { to: '/careers', label: 'Career Explorer', icon: Compass },
-  { to: '/skill-graph', label: 'Skill Graph', icon: GitBranch },
-  { to: '/roadmap', label: 'Learning Roadmap', icon: Map },
-  { to: '/interview', label: 'Mock Interview', icon: MessageSquareCode },
-  { to: '/interview-report', label: 'Interview Reports', icon: TrendingUp },
-  { to: '/simulator', label: 'Career Simulator', icon: FlaskConical },
-  { to: '/profile', label: 'My Profile', icon: UserCog },
+interface MenuGroup {
+  id: string;
+  to: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  children?: { to: string; label: string }[];
+}
+
+const MENU_GROUPS: MenuGroup[] = [
+  {
+    id: 'overview',
+    to: '/dashboard',
+    label: 'Overview',
+    icon: LayoutDashboard,
+    children: [
+      { to: '/dashboard', label: 'Dashboard' },
+      { to: '/profile', label: 'My Profile' },
+    ],
+  },
+  {
+    id: 'careers',
+    to: '/careers',
+    label: 'Career & Skills',
+    icon: Compass,
+    children: [
+      { to: '/careers', label: 'Career Explorer' },
+      { to: '/resume', label: 'Resume Intelligence' },
+      { to: '/skill-graph', label: 'Skill Graph' },
+      { to: '/simulator', label: 'Career Simulator' },
+    ],
+  },
+  {
+    id: 'learn',
+    to: '/roadmap',
+    label: 'Learn & Build',
+    icon: Map,
+    children: [
+      { to: '/roadmap', label: 'Learning Roadmap' },
+      { to: '/planner', label: 'Career Planner' },
+      { to: '/resources', label: 'Learning Resources' },
+      { to: '/projects', label: 'Project Lab' },
+    ],
+  },
+  {
+    id: 'interview',
+    to: '/interview',
+    label: 'Interview Prep',
+    icon: MessageSquareCode,
+    children: [
+      { to: '/interview', label: 'Mock Interview' },
+      { to: '/interview-report', label: 'Interview Reports' },
+    ],
+  },
+  {
+    id: 'jobs',
+    to: '/jobs',
+    label: 'Job Intelligence',
+    icon: Briefcase,
+  },
+];
+
+const ALL_SEARCH_MODULES = [
+  { to: '/dashboard', label: 'Overview' },
+  { to: '/resume', label: 'Resume Intelligence' },
+  { to: '/careers', label: 'Career Explorer' },
+  { to: '/skill-graph', label: 'Skill Graph' },
+  { to: '/roadmap', label: 'Learning Roadmap' },
+  { to: '/interview', label: 'Mock Interview' },
+  { to: '/interview-report', label: 'Interview Reports' },
+  { to: '/simulator', label: 'Career Simulator' },
+  { to: '/planner', label: 'Career Planner' },
+  { to: '/resources', label: 'Learning Resources' },
+  { to: '/projects', label: 'Project Lab' },
+  { to: '/jobs', label: 'Job Intelligence' },
+  { to: '/profile', label: 'My Profile' },
 ];
 
 export const AppShell: React.FC = () => {
@@ -47,6 +110,7 @@ export const AppShell: React.FC = () => {
     careerEvaluations,
   } = useSkillSight();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [expandedGroupId, setExpandedGroupId] = useState<string | null>(null);
   const [sidebarHoverOpen, setSidebarHoverOpen] = useState(false);
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const [selectActive, setSelectActive] = useState(false);
@@ -81,7 +145,7 @@ export const AppShell: React.FC = () => {
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    const pageMatches = NAV_ITEMS.filter((item) =>
+    const pageMatches = ALL_SEARCH_MODULES.filter((item) =>
       item.label.toLowerCase().includes(q)
     ).map((item) => ({
       id: item.to,
@@ -179,28 +243,82 @@ export const AppShell: React.FC = () => {
         </div>
       )}
 
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
+      <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
+        {MENU_GROUPS.map((group) => {
+          const Icon = group.icon;
+          const hasChildren = Boolean(group.children?.length);
+          const childActive =
+            group.children?.some((c) => location.pathname === c.to) ??
+            location.pathname === group.to;
+          const isOpen = expandedGroupId === group.id;
+
           return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              onClick={() => {
-                setMobileMenuOpen(false);
-                if (!sidebarPinned) setSidebarHoverOpen(false);
-              }}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                  isActive
-                    ? 'bg-sky-50 text-[#0284C7] border border-sky-200 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-transparent'
-                }`
-              }
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate">{item.label}</span>
-            </NavLink>
+            <div key={group.id} className="space-y-1">
+              <div
+                className={`flex items-center justify-between rounded-xl transition-all border ${
+                  childActive
+                    ? 'bg-sky-50 text-[#0284C7] border-sky-200 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 border-transparent'
+                }`}
+              >
+                <NavLink
+                  to={group.to}
+                  onClick={() => {
+                    if (hasChildren) {
+                      setExpandedGroupId(group.id);
+                    } else {
+                      setExpandedGroupId(null);
+                      setMobileMenuOpen(false);
+                      if (!sidebarPinned) setSidebarHoverOpen(false);
+                    }
+                  }}
+                  className="flex-1 flex items-center gap-3 px-3 py-2.5 text-sm font-medium min-w-0"
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{group.label}</span>
+                </NavLink>
+                {hasChildren && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedGroupId((prev) => (prev === group.id ? null : group.id))
+                    }
+                    className="p-2 mr-1 rounded-lg hover:bg-sky-100/70 transition-colors"
+                    aria-label={`Toggle ${group.label} submenu`}
+                  >
+                    {isOpen ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {hasChildren && isOpen && (
+                <div className="ml-4 pl-3 border-l-2 border-sky-100 space-y-1 py-0.5">
+                  {group.children!.map((sub) => (
+                    <NavLink
+                      key={sub.to}
+                      to={sub.to}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        if (!sidebarPinned) setSidebarHoverOpen(false);
+                      }}
+                      className={({ isActive }) =>
+                        `block px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                          isActive
+                            ? 'bg-sky-100/80 text-[#0284C7] font-semibold'
+                            : 'text-slate-600 hover:text-[#0284C7] hover:bg-sky-50/70'
+                        }`
+                      }
+                    >
+                      {sub.label}
+                    </NavLink>
+                  ))}
+                </div>
+              )}
+            </div>
           );
         })}
       </nav>
@@ -427,9 +545,9 @@ export const AppShell: React.FC = () => {
         {[
           { to: '/dashboard', label: 'Home', icon: LayoutDashboard },
           { to: '/careers', label: 'Careers', icon: Compass },
-          { to: '/skill-graph', label: 'Graph', icon: GitBranch },
-          { to: '/roadmap', label: 'Roadmap', icon: Map },
+          { to: '/roadmap', label: 'Learn', icon: Map },
           { to: '/interview', label: 'Interview', icon: MessageSquareCode },
+          { to: '/jobs', label: 'Jobs', icon: Briefcase },
         ].map((item) => {
           const Icon = item.icon;
           const active = location.pathname === item.to;

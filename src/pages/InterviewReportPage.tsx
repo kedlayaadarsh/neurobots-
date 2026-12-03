@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Eye,
   Info,
   Map,
   MessageSquare,
@@ -48,8 +49,10 @@ export const InterviewReportPage: React.FC = () => {
             {activeReport.careerTitle} Evaluation ({activeReport.difficulty})
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Completed {activeReport.completedAt} · Answer quality metrics separated from simulated
-            speech pacing indicators.
+            Completed {activeReport.completedAt}
+            {activeReport.interviewType ? ` · ${activeReport.interviewType} Round` : ''}
+            {activeReport.durationMinutes ? ` · ${activeReport.durationMinutes} min` : ''}
+            {activeReport.engineMode ? ` · ${activeReport.engineMode}` : ''}
           </p>
         </div>
 
@@ -186,6 +189,46 @@ export const InterviewReportPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Focus & Attention Log (when recorded in Live Interview Room) */}
+      {activeReport.focusSummary && (
+        <section className="matte-card rounded-2xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Eye className="w-4 h-4 text-[#0284C7]" />
+              Interview Window Focus &amp; Attention Log
+            </h3>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] font-mono">
+                Tab hidden: {activeReport.focusSummary.hiddenCount}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[#0369A1] font-mono">
+                Window blur: {activeReport.focusSummary.blurCount}
+              </span>
+            </div>
+          </div>
+          {activeReport.focusSummary.events.length === 0 ? (
+            <p className="text-xs text-emerald-700">
+              No window focus interruptions were logged during this session.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {activeReport.focusSummary.events.slice(0, 6).map((ev, i) => (
+                <span
+                  key={`${ev.timestamp}-${i}`}
+                  className="px-2.5 py-1 rounded-lg bg-[#F4F9FC] border border-sky-100 text-[11px] text-slate-700"
+                >
+                  <strong className="font-mono text-[#0284C7]">{ev.timestamp}</strong> — {ev.detail}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="text-[11px] text-slate-500">
+            Note: Page Visibility &amp; focus events reflect browser window switching only and have
+            technical limitations—they do not reliably detect every form of external assistance.
+          </p>
+        </section>
+      )}
 
       <div className="grid lg:grid-cols-3 gap-5">
         <div className="matte-card rounded-2xl p-5 space-y-3">

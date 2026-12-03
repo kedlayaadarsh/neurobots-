@@ -15,6 +15,10 @@ import { RoadmapPage } from './pages/RoadmapPage';
 import { MockInterviewPage } from './pages/MockInterviewPage';
 import { InterviewReportPage } from './pages/InterviewReportPage';
 import { CareerSimulatorPage } from './pages/CareerSimulatorPage';
+import { CareerPlannerPage } from './pages/CareerPlannerPage';
+import { LearningResourcesPage } from './pages/LearningResourcesPage';
+import { ProjectsPage } from './pages/ProjectsPage';
+import { JobsPage } from './pages/JobsPage';
 import { ProfilePage } from './pages/ProfilePage';
 
 export const App: React.FC = () => {
@@ -35,6 +39,10 @@ export const App: React.FC = () => {
             <Route path="/interview" element={<MockInterviewPage />} />
             <Route path="/interview-report" element={<InterviewReportPage />} />
             <Route path="/simulator" element={<CareerSimulatorPage />} />
+            <Route path="/planner" element={<CareerPlannerPage />} />
+            <Route path="/resources" element={<LearningResourcesPage />} />
+            <Route path="/projects" element={<ProjectsPage />} />
+            <Route path="/jobs" element={<JobsPage />} />
             <Route path="/profile" element={<ProfilePage />} />
           </Route>
 

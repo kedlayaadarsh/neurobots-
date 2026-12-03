@@ -194,18 +194,37 @@ export interface InterviewQuestion {
   sampleStrongHint: string;
 }
 
+export type InterviewTypeOption =
+  | 'Technical'
+  | 'HR'
+  | 'Behavioral'
+  | 'Coding'
+  | 'Full-Stack'
+  | 'Custom';
+
+export interface FocusMonitorEvent {
+  timestamp: string;
+  eventType: 'hidden' | 'blur' | 'visible' | 'focus';
+  detail: string;
+}
+
 export interface InterviewTurn {
   id: string;
   questionId: string;
   questionPrompt: string;
-  category: InterviewCategory;
+  category: InterviewCategory | string;
   answerText: string;
-  inputMode: 'typed' | 'simulated-voice';
+  inputMode: 'typed' | 'simulated-voice' | 'live-speech';
   durationSeconds: number;
   answerScore: number;
   relevanceScore: number;
   clarityScore: number;
   structureScore: number;
+  correctnessScore?: number;
+  problemSolvingScore?: number;
+  complexityScore?: number;
+  missingConcepts?: string[];
+  isFollowUp?: boolean;
   feedbackBullets: string[];
   suggestedImprovement: string;
   identifiedGapSkill?: string;
@@ -217,6 +236,12 @@ export interface InterviewReport {
   careerTitle: string;
   difficulty: InterviewDifficulty;
   category: InterviewCategory | 'Mixed';
+  interviewType?: InterviewTypeOption;
+  experienceLevel?: string;
+  durationMinutes?: number;
+  companyName?: string;
+  programmingLanguage?: string;
+  engineMode?: string;
   completedAt: string;
   overallScore: number;
   // Answer-quality metrics (content & structure)
@@ -224,13 +249,18 @@ export interface InterviewReport {
   answerRelevanceScore: number;
   communicationClarityScore: number;
   answerStructureScore: number;
-  // Speech-based simulated indicators (explicitly separated from content metrics)
+  // Speech-based indicators (explicitly separated from content metrics)
   speechIndicators: {
     wordsPerMinute: number;
     paceLabel: 'Measured' | 'Optimal' | 'Fast';
     fillerWordCount: number;
     pauseBalanceLabel: string;
     isSimulated: boolean;
+  };
+  focusSummary?: {
+    hiddenCount: number;
+    blurCount: number;
+    events: FocusMonitorEvent[];
   };
   strongestResponses: { question: string; whyStrong: string; score: number }[];
   weakestResponses: { question: string; gap: string; score: number }[];
