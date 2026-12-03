@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: light;
+  --bg-primary: #f4f9fc;
+  --bg-secondary: #ffffff;
+  --bg-card: #ffffff;
+  --accent-sea: #0284c7;
+  --accent-sea-light: #0ea5e9;
+  --accent-sea-deep: #0369a1;
+  --success: #16a34a;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #f4f9fc;
+  color: #0f172a;
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+}
+
+/* Selective 3D Glassmorphism Surface — light frosted white with sea-blue specular edge */
+.glass-panel-3d {
+  position: relative;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(240, 249, 255, 0.82) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(14, 165, 233, 0.22);
+  box-shadow:
+    0 20px 50px -16px rgba(2, 132, 199, 0.16),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.95);
+}
+
+.glass-panel-3d::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12%;
+  right: 12%;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(2, 132, 199, 0.7),
+    rgba(14, 165, 233, 0.7),
+    transparent
+  );
+  pointer-events: none;
+}
+
+/* Minimal glass pill for focal CTAs */
+.glass-pill {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(2, 132, 199, 0.28);
+  box-shadow: 0 2px 10px -2px rgba(2, 132, 199, 0.12);
+}
+
+/* Clean crisp white SaaS card */
+.matte-card {
+  background-color: #ffffff;
+  border: 1px solid #dbeaf4;
+  box-shadow: 0 4px 18px -6px rgba(15, 23, 42, 0.07);
+}
+
+.matte-card-elevated {
+  background-color: #ffffff;
+  border: 1px solid #cce3f3;
+  box-shadow: 0 12px 32px -10px rgba(2, 132, 199, 0.12);
+}
+
+/* Subtle sea-blue dot grid */
+.bg-subtle-grid {
+  background-image: radial-gradient(rgba(2, 132, 199, 0.14) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
+/* Custom minimal scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #f4f9fc;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* React Flow light sea-blue controls */
+.react-flow__controls button {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+.react-flow__controls button:hover {
+  background-color: #f0f9ff !important;
+}
+.react-flow__attribution {
+  display: none !important;
+}
