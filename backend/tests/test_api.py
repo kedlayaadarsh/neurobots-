@@ -243,7 +243,7 @@ def test_health_profiles_skills_roles_gaps_and_roadmap_e2e() -> None:
 def test_resume_rejects_unsupported_and_corrupt_files_and_mentor_chat() -> None:
     bad_ext = client.post(
         "/api/resume/analyze",
-        files={"file": ("notes.txt", b"Python SQL React", "text/plain")},
+        files={"file": ("notes.rtf", b"Python SQL React", "application/rtf")},
     )
     assert bad_ext.status_code == 400
 

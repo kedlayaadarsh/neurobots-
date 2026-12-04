@@ -6,15 +6,17 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 # Ensure `app.*` and `mcp_server.*` resolve whether started from repo root or `backend/`.
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.api.documents import router as documents_router  # noqa: E402
 from app.api.industry import router as industry_router  # noqa: E402
 from app.api.profiles import router as profiles_router  # noqa: E402
 from app.api.resumes import router as resumes_router  # noqa: E402
@@ -24,7 +26,7 @@ from app.api.roles import router as roles_router  # noqa: E402
 from app.api.skill_gaps import router as skill_gaps_router  # noqa: E402
 from app.api.skills import router as skills_router  # noqa: E402
 from app.core.config import settings  # noqa: E402
-from app.core.database import engine  # noqa: E402
+from app.core.database import engine, get_db  # noqa: E402
 from app.db.database import (  # noqa: E402
     init_db,
     list_interview_sessions,
@@ -65,10 +67,13 @@ from app.services.resource_service import (  # noqa: E402
     evaluate_project_submission,
     recommend_resources,
 )
-from app.services.resume_parser import analyze_resume_bytes  # noqa: E402
+from app.services.resume_parser import analyze_resume_bytes, analyze_resume_text  # noqa: E402
+from app.schemas.document import ResumeTextAnalyzeRequest  # noqa: E402
+from app.services.document_extractor import DocumentExtractionError  # noqa: E402
+from app.services.document_storage import DocumentValidationError, validate_uploaded_document  # noqa: E402
 
 logger = logging.getLogger(__name__)
-MAX_RESUME_SIZE = 5 * 1024 * 1024
+MAX_RESUME_SIZE = settings.max_upload_bytes
 
 
 @asynccontextmanager
@@ -101,6 +106,7 @@ app.include_router(skill_gaps_router)
 app.include_router(resumes_router)
 app.include_router(roadmaps_router)
 app.include_router(industry_router)
+app.include_router(documents_router)
 
 
 @app.get("/")
@@ -164,25 +170,29 @@ async def create_reverse_plan(req: ReversePlanRequest) -> ReversePlanResponse:
 
 
 @app.post("/api/resume/analyze")
-async def analyze_resume(file: UploadFile = File(...)) -> dict:
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="Filename is missing.")
-
-    ext = file.filename.lower().rsplit(".", 1)[-1] if "." in file.filename else ""
-    if ext not in {"pdf", "docx"}:
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF and DOCX files are supported.",
-        )
-
+async def analyze_resume(
+    file: UploadFile = File(...),
+    target_role: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+) -> dict:
     raw = await file.read(MAX_RESUME_SIZE + 1)
-    if len(raw) > MAX_RESUME_SIZE:
-        raise HTTPException(status_code=413, detail="File size must be less than 5 MB.")
-    if not raw:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
     try:
-        return analyze_resume_bytes(file.filename, raw)
+        validated = validate_uploaded_document(
+            file.filename,
+            file.content_type,
+            raw,
+            max_bytes=MAX_RESUME_SIZE,
+        )
+        return analyze_resume_bytes(
+            validated.original_filename,
+            raw,
+            target_role=target_role,
+            db=db,
+        )
+    except DocumentValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except DocumentExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -191,6 +201,27 @@ async def analyze_resume(file: UploadFile = File(...)) -> dict:
             status_code=422,
             detail="Could not extract readable text from this resume file.",
         ) from exc
+
+
+@app.post("/api/resume/analyze-text")
+def analyze_extracted_resume_text(
+    req: ResumeTextAnalyzeRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Analyze already-extracted (and student-reviewed) resume text without re-running OCR."""
+    try:
+        return analyze_resume_text(
+            req.file_name,
+            req.extracted_text,
+            extractor_used=req.extraction_method,
+            page_count=req.page_count,
+            ocr_pages=req.ocr_pages,
+            document_id=req.document_id,
+            target_role=req.target_role,
+            db=db,
+        )
+    except DocumentExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.post("/api/mentor/chat", response_model=MentorChatResponse)

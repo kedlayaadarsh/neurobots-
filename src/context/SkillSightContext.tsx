@@ -429,19 +429,14 @@ export const SkillSightProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   };
 
   const updateProfile = (updater: (prev: StudentProfile) => StudentProfile) => {
-    let nextUpdated: StudentProfile | null = null;
-    setState((prev) => {
-      const updatedProfiles = prev.profiles.map((p) => {
-        if (p.id !== prev.activeProfileId) return p;
-        nextUpdated = updater(p);
-        return nextUpdated;
-      });
-      return {
-        ...prev,
-        profiles: updatedProfiles,
-      };
-    });
-    if (backendStatus.connected && nextUpdated) {
+    const current =
+      state.profiles.find((p) => p.id === state.activeProfileId) ?? state.profiles[0];
+    const nextUpdated = updater(current);
+    setState((prev) => ({
+      ...prev,
+      profiles: prev.profiles.map((p) => (p.id === nextUpdated.id ? nextUpdated : p)),
+    }));
+    if (backendStatus.connected) {
       void syncActiveProfileToBackend(nextUpdated).then(() => {
         void refreshBackendSkillGap();
       });

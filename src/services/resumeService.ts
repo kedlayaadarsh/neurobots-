@@ -1,6 +1,10 @@
 import { DEFAULT_RESUME_ANALYSIS } from '../data/mockStudents';
 import { CareerId, ResumeAnalysisResult, StudentProfile } from '../types';
-import { skillSightApi } from './apiClient';
+import {
+  BackendDocumentExtractResponse,
+  BackendResumeAnalyzeResponse,
+  skillSightApi,
+} from './apiClient';
 
 function inferRoleHint(skills: string[], fileName: string, fallback: CareerId): CareerId {
   const lower = `${fileName} ${skills.join(' ')}`.toLowerCase();
@@ -19,53 +23,51 @@ function inferRoleHint(skills: string[], fileName: string, fallback: CareerId): 
   return fallback;
 }
 
-/**
- * Uploads the resume PDF or DOCX file to the FastAPI backend (/api/resume/analyze)
- * and maps real extracted text, detected skills, and structural diagnostics.
- * Throws ApiError when the file is invalid, unreadable, or the backend fails — never silently mocks.
- */
-export async function analyzeResumeWithBackend(
-  file: File,
+function detectFileTypeLabel(fileName: string): 'PDF' | 'DOCX' | 'TXT' {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.docx')) return 'DOCX';
+  if (lower.endsWith('.txt')) return 'TXT';
+  return 'PDF';
+}
+
+function mapBackendResumeResponse(
+  res: BackendResumeAnalyzeResponse,
+  fileSizeBytes: number,
   profile: StudentProfile
-): Promise<ResumeAnalysisResult> {
-  const res = await skillSightApi.analyzeResumeFile(file);
-  const ext = file.name.toLowerCase().endsWith('.docx') ? 'DOCX' : 'PDF';
-  const sizeKb = Math.max(1, Math.round(file.size / 1024));
+): ResumeAnalysisResult {
+  const ext = detectFileTypeLabel(res.file_name);
+  const sizeKb = Math.max(1, Math.round(fileSizeBytes / 1024));
   const techSkills = res.extracted_skills ?? [];
   const softSkills = res.extracted_soft_skills ?? [];
 
   return {
     id: `res-${Date.now()}`,
-    fileName: res.file_name || file.name,
+    documentId: res.document_id ?? null,
+    fileName: res.file_name,
     fileSizeLabel: `${sizeKb} KB`,
     fileType: ext,
     analyzedAt: 'Just now (Backend)',
     extractorUsed: res.extractor_used,
+    pageCount: res.page_count ?? 1,
+    ocrPages: res.ocr_pages ?? [],
     extractedTextPreview: res.extracted_text_preview,
     isSimulatedFallback: false,
     compatibilityScore: res.compatibility_score,
     completenessScore: res.completeness_score,
     extractedPersonal: {
-      name: res.detected_name_guess || profile.fullName,
-      email: res.detected_email || profile.email,
-      location: 'Extracted from uploaded resume',
-      portfolio: res.detected_portfolio || 'Not detected in document',
+      name: res.detected_name_guess || 'Name not detected in document',
+      email: res.detected_email || 'Email not detected in document',
+      location: `Extracted via ${res.extractor_used}`,
+      portfolio: res.detected_portfolio || 'Portfolio URL not detected',
     },
-    extractedEducation: [
-      {
-        degree: `${profile.educationLevel} — ${profile.degree}`,
-        institution: profile.university,
-        period: profile.semesterOrYear,
-      },
-    ],
+    extractedEducation: res.extracted_education ?? [],
     extractedTechnicalSkills: techSkills,
     extractedSoftSkills: softSkills,
-    extractedProjects: profile.projects.map((p) => ({
-      name: p.title,
-      summary: p.description,
-      technologies: p.skillsUsed,
-    })),
-    experienceSummary: `Extracted ${res.character_count} characters via ${res.extractor_used}. Detected ${techSkills.length} technical skill(s) directly from ${res.file_name}.`,
+    extractedProjects: res.extracted_projects ?? [],
+    inferredTargetRole: res.inferred_target_role,
+    skillRecommendations: res.skill_recommendations ?? [],
+    technologiesToLearnNext: res.technologies_to_learn_next ?? [],
+    experienceSummary: `Extracted ${res.character_count} characters across ${res.page_count ?? 1} page(s) via ${res.extractor_used}. Detected ${techSkills.length} technical skill(s) directly from ${res.file_name}.`,
     atsDiagnostics:
       res.ats_diagnostics && res.ats_diagnostics.length > 0
         ? res.ats_diagnostics
@@ -82,8 +84,59 @@ export async function analyzeResumeWithBackend(
       res.suggested_improvements && res.suggested_improvements.length > 0
         ? res.suggested_improvements
         : [res.note],
-    targetRoleHint: inferRoleHint(techSkills, file.name, profile.primaryCareerId),
+    targetRoleHint: inferRoleHint(techSkills, res.file_name, profile.primaryCareerId),
   };
+}
+
+/**
+ * Step 1: Upload and extract document text (PyMuPDF + selective Tesseract OCR, DOCX, TXT)
+ * with real upload progress tracking and zero fabricated fallback text.
+ */
+export async function extractResumeDocument(
+  file: File,
+  studentId: string,
+  onUploadProgress?: (pct: number) => void
+): Promise<BackendDocumentExtractResponse> {
+  return skillSightApi.extractDocumentWithProgress(file, studentId, onUploadProgress);
+}
+
+/**
+ * Step 2: Send student-reviewed extracted text to the existing resume analysis pipeline.
+ */
+export async function analyzeReviewedTextWithBackend(
+  params: {
+    documentId: string;
+    fileName: string;
+    fileSizeBytes: number;
+    extractedText: string;
+    extractionMethod: string;
+    pageCount: number;
+    ocrPages: number[];
+    targetRole?: string;
+  },
+  profile: StudentProfile
+): Promise<ResumeAnalysisResult> {
+  const res = await skillSightApi.analyzeReviewedResumeText({
+    document_id: params.documentId,
+    file_name: params.fileName,
+    extracted_text: params.extractedText,
+    extraction_method: params.extractionMethod,
+    page_count: params.pageCount,
+    ocr_pages: params.ocrPages,
+    target_role: params.targetRole,
+  });
+  return mapBackendResumeResponse(res, params.fileSizeBytes, profile);
+}
+
+/**
+ * Direct single-call upload & analysis helper (/api/resume/analyze).
+ */
+export async function analyzeResumeWithBackend(
+  file: File,
+  profile: StudentProfile
+): Promise<ResumeAnalysisResult> {
+  const res = await skillSightApi.analyzeResumeFile(file);
+  return mapBackendResumeResponse(res, file.size, profile);
 }
 
 /**

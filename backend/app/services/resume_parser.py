@@ -1,8 +1,16 @@
-"""PDF and DOCX resume extraction and skill analysis (no silent mock fallbacks on invalid files)."""
+"""Resume skill & structural analysis decoupled from document extraction/OCR."""
 from __future__ import annotations
 
-import io
 import re
+
+from app.services.document_extractor import (
+    DocumentExtractionError,
+    extract_document_text,
+    extract_docx_document,
+    extract_pdf_document,
+)
+from app.services.document_storage import validate_uploaded_document
+from app.services.resume_recommendations import build_resume_recommendations
 
 KNOWN_SKILLS = [
     "Python",
@@ -43,23 +51,33 @@ SOFT_SKILLS = [
 ]
 
 SKILL_PATTERNS: dict[str, list[str]] = {
-    "Python": ["python"],
-    "Java": ["java"],
+    "Python": ["python", "python3"],
+    "Java": ["java", "core java"],
     "JavaScript": ["javascript", "js"],
     "TypeScript": ["typescript", "ts"],
     "HTML": ["html", "html5"],
-    "CSS": ["css", "css3", "tailwind"],
-    "SQL": ["sql", "postgresql", "postgres", "mysql", "sqlite"],
-    "React": ["react", "reactjs", "react.js"],
-    "Node.js": ["node.js", "nodejs"],
+    "CSS": ["css", "css3", "tailwind", "tailwindcss"],
+    "SQL": ["sql", "mysql", "sqlite", "t-sql", "pl/sql"],
+    "PostgreSQL": ["postgresql", "postgres"],
+    "MongoDB": ["mongodb", "mongo"],
+    "Redis": ["redis"],
+    "React": ["react", "reactjs", "react.js", "next.js", "nextjs"],
+    "Node.js": ["node.js", "nodejs", "express.js", "expressjs"],
     "FastAPI": ["fastapi"],
-    "Machine Learning": ["machine learning", "scikit-learn", "sklearn", "ml"],
+    "REST APIs": ["rest api", "rest apis", "restful"],
+    "Machine Learning": ["machine learning", "scikit-learn", "sklearn", "ml", "xgboost"],
     "Deep Learning": ["deep learning", "neural network", "cnn", "transformer"],
+    "Generative AI": ["generative ai", "gen ai", "genai", "llm", "llms", "rag", "langchain"],
     "PyTorch": ["pytorch"],
     "TensorFlow": ["tensorflow", "keras"],
     "Docker": ["docker", "containerization"],
     "Kubernetes": ["kubernetes", "k8s"],
     "AWS": ["aws", "amazon web services"],
+    "Google Cloud": ["gcp", "google cloud"],
+    "Microsoft Azure": ["azure", "microsoft azure"],
+    "CI/CD": ["ci/cd", "ci cd", "github actions", "jenkins"],
+    "Automated Testing": ["pytest", "junit", "playwright", "selenium", "unit testing"],
+    "Microservices": ["microservices", "distributed systems"],
     "Git": ["git", "github", "gitlab"],
     "DSA": ["dsa", "data structures", "algorithms", "data structures and algorithms"],
     "DBMS": ["dbms", "database management", "normalization", "acid"],
@@ -72,88 +90,46 @@ SKILL_PATTERNS: dict[str, list[str]] = {
 
 
 def extract_pdf_text(file_bytes: bytes) -> str:
-    try:
-        import pymupdf as pdf_lib  # type: ignore
-    except ImportError:
-        import fitz as pdf_lib  # type: ignore
-
-    document = pdf_lib.open(stream=file_bytes, filetype="pdf")
-    try:
-        return "\n".join(page.get_text("text") for page in document).strip()
-    finally:
-        document.close()
+    return extract_pdf_document(file_bytes).extracted_text
 
 
 def extract_docx_text(file_bytes: bytes) -> str:
-    import docx
-
-    document = docx.Document(io.BytesIO(file_bytes))
-    chunks: list[str] = []
-    for paragraph in document.paragraphs:
-        if paragraph.text.strip():
-            chunks.append(paragraph.text.strip())
-    for table in document.tables:
-        for row in table.rows:
-            row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-            if row_text:
-                chunks.append(row_text)
-    return "\n".join(chunks).strip()
+    return extract_docx_document(file_bytes).extracted_text
 
 
 def extract_resume_text(filename: str, file_bytes: bytes) -> str:
     if not filename or "." not in filename:
-        raise ValueError("Only PDF and DOCX files are supported.")
+        raise ValueError("Only PDF, DOCX, and TXT files are supported.")
     extension = filename.lower().rsplit(".", 1)[-1]
-    if extension == "pdf":
-        return extract_pdf_text(file_bytes)
-    if extension == "docx":
-        return extract_docx_text(file_bytes)
-    raise ValueError("Only PDF and DOCX files are supported.")
+    if extension not in {"pdf", "docx", "txt"}:
+        raise ValueError("Only PDF, DOCX, and TXT files are supported.")
+    return extract_document_text(extension, file_bytes).extracted_text
 
 
 def extract_text_from_bytes(filename: str, raw: bytes) -> tuple[str, str]:
-    if not raw:
-        raise ValueError("Uploaded file is empty.")
-    if not filename or "." not in filename:
-        raise ValueError("Only PDF and DOCX files are supported.")
-
-    extension = filename.lower().rsplit(".", 1)[-1]
-    if extension not in {"pdf", "docx"}:
-        raise ValueError("Only PDF and DOCX files are supported.")
-
-    if extension == "pdf":
-        try:
-            text = extract_pdf_text(raw)
-            if text:
-                return text, "pymupdf"
-        except Exception as exc:
-            first_err = exc
-        else:
-            first_err = ValueError("No readable text found in PDF.")
-
-        try:
-            from pypdf import PdfReader
-
-            reader = PdfReader(io.BytesIO(raw))
-            text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
-            if text:
-                return text, "pypdf_fallback"
-        except Exception:
-            pass
-        raise ValueError(f"Could not extract readable text from PDF: {first_err}")
-
-    try:
-        text = extract_docx_text(raw)
-    except Exception as exc:
-        raise ValueError(f"Could not parse DOCX file: {exc}") from exc
-
-    if not text:
-        raise ValueError("No readable text found in DOCX file.")
-    return text, "python_docx"
+    validated = validate_uploaded_document(filename, None, raw)
+    result = extract_document_text(validated.extension, raw)
+    return result.extracted_text, result.extraction_method
 
 
-def analyze_resume_bytes(filename: str, raw: bytes) -> dict:
-    text, extractor = extract_text_from_bytes(filename, raw)
+def analyze_resume_text(
+    filename: str,
+    text: str,
+    *,
+    extractor_used: str = "reviewed_text",
+    page_count: int = 1,
+    ocr_pages: list[int] | None = None,
+    document_id: str | None = None,
+    target_role: str | None = None,
+    db=None,
+) -> dict:
+    """Run deterministic skill and structural resume diagnostics on already-extracted text."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        raise DocumentExtractionError("Extracted resume text is empty.", 422)
+
+    text = cleaned
+    extractor = extractor_used
     lower = text.lower()
 
     detected: list[str] = []
@@ -174,11 +150,47 @@ def analyze_resume_bytes(filename: str, raw: bytes) -> dict:
     emails = re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)
     github_links = re.findall(r"(?:https?://)?(?:www\.)?github\.com/[A-Za-z0-9_.-]+", text, re.I)
 
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    has_education = any(
-        kw in lower for kw in ("b.tech", "b.e", "b.s", "bachelor", "university", "college", "cgpa", "gpa")
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not re.match(r"^---\s*Page\s+\d+\s*---$", line.strip())
+    ]
+    education_pattern = re.compile(
+        r"\b(b\.?tech|b\.?e|b\.?s|b\.?sc|m\.?tech|m\.?s|bachelor|master|university|college|institute|cgpa|gpa|degree)\b",
+        re.I,
     )
-    has_projects = any(kw in lower for kw in ("project", "built", "developed", "implemented", "deployed"))
+    project_pattern = re.compile(
+        r"\b(project|projects|built|developed|implemented|deployed|architected|created)\b",
+        re.I,
+    )
+    education_lines = [
+        line for line in lines if "@" not in line and education_pattern.search(line)
+    ][:4]
+    project_lines = [
+        line for line in lines if project_pattern.search(line)
+    ][:4]
+
+    extracted_education = [
+        {
+            "degree": line[:120],
+            "institution": "Extracted from uploaded document",
+            "period": "",
+        }
+        for line in education_lines
+    ]
+    extracted_projects = [
+        {
+            "name": line[:80],
+            "summary": line[:220],
+            "technologies": [
+                sk for sk in detected if sk.lower() in line.lower()
+            ][:5],
+        }
+        for line in project_lines
+    ]
+
+    has_education = bool(education_lines)
+    has_projects = bool(project_lines)
     has_metrics = bool(re.search(r"\b\d+%|\b\d+\+|\b\d+x\b", lower))
 
     diagnostics = [
@@ -248,16 +260,27 @@ def analyze_resume_bytes(filename: str, raw: bytes) -> dict:
     if not detected_soft:
         missing_info.append("Consider highlighting collaboration, documentation, or problem-solving impact.")
 
+    recs = build_resume_recommendations(detected, target_role=target_role, db=db)
+
     return {
+        "document_id": document_id,
         "file_name": filename,
         "extractor_used": extractor,
+        "page_count": page_count,
+        "ocr_pages": ocr_pages or [],
         "character_count": len(text),
         "extracted_text_preview": text[:1200],
+        "extracted_text": text,
         "detected_email": emails[0] if emails else None,
         "detected_portfolio": github_links[0] if github_links else None,
         "detected_name_guess": lines[0][:80] if lines else None,
+        "extracted_education": extracted_education,
+        "extracted_projects": extracted_projects,
         "extracted_skills": detected,
         "extracted_soft_skills": detected_soft,
+        "inferred_target_role": recs["inferred_target_role"],
+        "skill_recommendations": recs["skill_recommendations"],
+        "technologies_to_learn_next": recs["technologies_to_learn_next"],
         "completeness_score": completeness,
         "compatibility_score": compatibility,
         "ats_diagnostics": diagnostics,
@@ -274,3 +297,23 @@ def analyze_resume_bytes(filename: str, raw: bytes) -> dict:
             "Keywords alone do not prove mastery; SkillSight validates via projects and interviews."
         ),
     }
+
+
+def analyze_resume_bytes(
+    filename: str,
+    raw: bytes,
+    *,
+    target_role: str | None = None,
+    db=None,
+) -> dict:
+    validated = validate_uploaded_document(filename, None, raw)
+    extracted = extract_document_text(validated.extension, raw)
+    return analyze_resume_text(
+        validated.original_filename,
+        extracted.extracted_text,
+        extractor_used=extracted.extraction_method,
+        page_count=extracted.page_count,
+        ocr_pages=extracted.ocr_pages,
+        target_role=target_role,
+        db=db,
+    )

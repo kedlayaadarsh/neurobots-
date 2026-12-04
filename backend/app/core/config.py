@@ -28,6 +28,16 @@ class Settings:
     environment: str = os.getenv("ENVIRONMENT", "development")
     database_url: str = os.getenv("DATABASE_URL") or DEFAULT_SQLITE_URL
     supabase_url: str = os.getenv("SUPABASE_URL", "")
+    supabase_service_role_key: str = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+    supabase_storage_bucket: str = os.getenv("SUPABASE_STORAGE_BUCKET", "student-documents")
+    document_storage_dir: str = os.getenv(
+        "DOCUMENT_STORAGE_DIR", str((BACKEND_DIR / "storage" / "uploads").as_posix())
+    )
+    max_upload_bytes: int = int(os.getenv("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024)))
+    tesseract_cmd: str = os.getenv("TESSERACT_CMD", "")
+    ocr_min_text_chars_per_page: int = int(os.getenv("OCR_MIN_TEXT_CHARS_PER_PAGE", "30"))
+    ocr_render_dpi: int = int(os.getenv("OCR_RENDER_DPI", "250"))
+    ocr_lang: str = os.getenv("OCR_LANG", "eng")
     llm_api_key: str = os.getenv("LLM_API_KEY", "")
     llm_model: str = os.getenv("LLM_MODEL", "gpt-4o-mini")
     llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")

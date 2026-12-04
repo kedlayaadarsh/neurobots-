@@ -15,6 +15,9 @@ venv/
 node_modules/
 dist/
 
+# Local uploaded documents (private fallback storage)
+backend/storage/
+
 # IDE
 .vscode/
 .idea/

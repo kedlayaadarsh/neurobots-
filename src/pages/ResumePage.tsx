@@ -6,28 +6,53 @@ import {
   ArrowRight,
   CheckCircle2,
   Compass,
+  ExternalLink,
   FileText,
   Info,
+  Layers,
   Loader2,
   Sparkles,
+  TrendingUp,
   UploadCloud,
   XCircle,
 } from 'lucide-react';
 import { useSkillSight } from '../context/SkillSightContext';
-import { analyzeResumeWithBackend, simulateResumeAnalysis } from '../services/resumeService';
+import {
+  analyzeReviewedTextWithBackend,
+  extractResumeDocument,
+  simulateResumeAnalysis,
+} from '../services/resumeService';
+import { BackendDocumentExtractResponse } from '../services/apiClient';
 import { ScoreBadge } from '../components/common/ScoreBadge';
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+const METHOD_LABELS: Record<string, string> = {
+  pymupdf: 'PyMuPDF (Digital PDF)',
+  pymupdf_ocr: 'PyMuPDF + Tesseract OCR (Scanned PDF)',
+  pymupdf_mixed_ocr: 'PyMuPDF + Selective OCR (Mixed PDF)',
+  python_docx: 'python-docx (DOCX)',
+  plain_text: 'Plain Text (TXT)',
+};
 
 export const ResumePage: React.FC = () => {
   const {
     profile,
+    primaryEvaluation,
     updateProfile,
     resumeAnalysis,
     setResumeAnalysis,
     setResumeTransferredToExplorer,
     pushToast,
+    backendStatus,
   } = useSkillSight();
+  const [extracting, setExtracting] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [processingStage, setProcessingStage] = useState<string>('');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [extractedDraft, setExtractedDraft] = useState<BackendDocumentExtractResponse | null>(null);
+  const [reviewedText, setReviewedText] = useState('');
   const navigate = useNavigate();
 
   const onDrop = useCallback(
@@ -35,22 +60,61 @@ export const ResumePage: React.FC = () => {
       if (fileRejections.length > 0 && acceptedFiles.length === 0) {
         const msg =
           fileRejections[0]?.errors?.[0]?.message ||
-          'Unsupported file type. Please upload a PDF or DOCX resume.';
+          'Unsupported file type or size limit exceeded (max 5 MB). Please upload PDF, DOCX, or TXT.';
         setUploadError(msg);
-        pushToast({ title: 'Unsupported File', description: msg, variant: 'error' });
+        pushToast({ title: 'Invalid File', description: msg, variant: 'error' });
         return;
       }
 
       const file = acceptedFiles[0];
       if (!file) return;
+      if (file.size === 0) {
+        const msg = 'Uploaded file is empty.';
+        setUploadError(msg);
+        pushToast({ title: 'Empty File', description: msg, variant: 'error' });
+        return;
+      }
+
       setUploadError(null);
-      setAnalyzing(true);
+      setExtractedDraft(null);
+      setReviewedText('');
+      setExtracting(true);
+      setUploadProgress(5);
+      setProcessingStage('Uploading document securely…');
+
       try {
-        const result = await analyzeResumeWithBackend(file, profile);
-        setResumeAnalysis(result);
+        const extracted = await extractResumeDocument(file, profile.id, (pct) => {
+          setUploadProgress(pct);
+          if (pct >= 100) {
+            setProcessingStage('Extracting text & running OCR on scanned pages if needed…');
+          }
+        });
+        setUploadProgress(100);
+        setExtractedDraft(extracted);
+        setReviewedText(extracted.extracted_text);
+        setProcessingStage('Text extracted — running SkillSight skill & ATS analysis…');
+
+        setAnalyzing(true);
+        const analyzed = await analyzeReviewedTextWithBackend(
+          {
+            documentId: extracted.document_id,
+            fileName: extracted.original_filename,
+            fileSizeBytes: extracted.file_size_bytes,
+            extractedText: extracted.extracted_text,
+            extractionMethod: extracted.extraction_method,
+            pageCount: extracted.page_count,
+            ocrPages: extracted.ocr_pages,
+            targetRole: primaryEvaluation?.career.title,
+          },
+          profile
+        );
+        setResumeAnalysis(analyzed);
+        setProcessingStage(
+          `Extracted (${extracted.page_count} page${extracted.page_count === 1 ? '' : 's'}, ${METHOD_LABELS[extracted.extraction_method] || extracted.extraction_method}) and analyzed. Review or edit text below to re-analyze.`
+        );
         pushToast({
-          title: 'Resume Extracted via FastAPI',
-          description: `Detected ${result.extractedTechnicalSkills.length} technical skill(s) from ${file.name} (${result.extractorUsed}).`,
+          title: 'Resume Extracted & Analyzed',
+          description: `Extracted ${extracted.extracted_text.length} chars and detected ${analyzed.extractedTechnicalSkills.length} technical skill(s) from ${extracted.original_filename}.`,
           variant: 'success',
         });
       } catch (err) {
@@ -59,20 +123,63 @@ export const ResumePage: React.FC = () => {
             ? err.message
             : 'Could not extract readable text from this resume file.';
         setUploadError(msg);
-        pushToast({ title: 'Resume Extraction Failed', description: msg, variant: 'error' });
+        setProcessingStage('');
+        setUploadProgress(0);
+        pushToast({ title: 'Extraction / OCR Failed', description: msg, variant: 'error' });
       } finally {
+        setExtracting(false);
         setAnalyzing(false);
       }
     },
-    [profile, setResumeAnalysis, pushToast]
+    [profile, primaryEvaluation, setResumeAnalysis, pushToast]
   );
+
+  const handleAnalyzeReviewedText = async () => {
+    if (!extractedDraft || !reviewedText.trim()) {
+      setUploadError('Extracted text is empty. Nothing to analyze.');
+      return;
+    }
+    setUploadError(null);
+    setAnalyzing(true);
+    setProcessingStage('Analyzing reviewed resume text for skills & diagnostics…');
+    try {
+      const result = await analyzeReviewedTextWithBackend(
+        {
+          documentId: extractedDraft.document_id,
+          fileName: extractedDraft.original_filename,
+          fileSizeBytes: extractedDraft.file_size_bytes,
+          extractedText: reviewedText,
+          extractionMethod: extractedDraft.extraction_method,
+          pageCount: extractedDraft.page_count,
+          ocrPages: extractedDraft.ocr_pages,
+          targetRole: primaryEvaluation?.career.title,
+        },
+        profile
+      );
+      setResumeAnalysis(result);
+      setProcessingStage('Resume analysis updated from reviewed document text.');
+      pushToast({
+        title: 'Resume Analysis Completed',
+        description: `Detected ${result.extractedTechnicalSkills.length} technical skill(s) from ${extractedDraft.original_filename}.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Resume analysis failed.';
+      setUploadError(msg);
+      pushToast({ title: 'Analysis Failed', description: msg, variant: 'error' });
+    } finally {
+      setAnalyzing(false);
+    }
+  };
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     multiple: false,
+    maxSize: MAX_UPLOAD_BYTES,
     accept: {
       'application/pdf': ['.pdf'],
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+      'text/plain': ['.txt'],
     },
   });
 
@@ -136,8 +243,8 @@ export const ResumePage: React.FC = () => {
             Resume Extraction &amp; Role Readiness
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Upload a real PDF or DOCX resume to extract text via FastAPI (PyMuPDF / python-docx),
-            detect skills, and inspect structural diagnostics.
+            Upload a normal PDF, scanned PDF (OCR), DOCX, or TXT resume to extract and review text
+            before running SkillSight skill and structural analysis.
           </p>
         </div>
 
@@ -172,24 +279,39 @@ export const ResumePage: React.FC = () => {
               }`}
             >
               <input {...getInputProps()} />
-              {analyzing ? (
+              {extracting ? (
                 <div className="py-4 flex flex-col items-center gap-2">
                   <Loader2 className="w-8 h-8 text-[#0284C7] animate-spin" />
-                  <p className="text-sm font-semibold text-slate-900">Extracting resume via FastAPI…</p>
-                  <p className="text-xs text-slate-500">Parsing text, skills, links, and section metrics</p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {processingStage || 'Processing uploaded document…'}
+                  </p>
+                  <div className="w-full max-w-xs h-2 rounded-full bg-sky-100 overflow-hidden mt-1">
+                    <div
+                      className="h-full bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] transition-all duration-200"
+                      style={{ width: `${uploadProgress}%` }}
+                    />
+                  </div>
+                  <p className="text-xs font-mono text-slate-500">{uploadProgress}% uploaded</p>
                 </div>
               ) : (
                 <>
                   <UploadCloud className="w-9 h-9 text-[#0284C7] mx-auto mb-3" />
                   <p className="text-sm font-semibold text-slate-900">
-                    Drag &amp; drop PDF or DOCX resume
+                    Drag &amp; drop PDF, Scanned PDF, DOCX, or TXT resume
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    or click to browse local files (parsed on backend via PyMuPDF / python-docx)
+                    Max 5 MB · Extracted cleanly via PyMuPDF, Tesseract OCR, python-docx, or text reader
                   </p>
                 </>
               )}
             </div>
+
+            {!extracting && processingStage && !uploadError && (
+              <div className="mt-3 p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-[#0369A1] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{processingStage}</span>
+              </div>
+            )}
 
             {uploadError && (
               <div className="mt-3 p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
@@ -262,25 +384,89 @@ export const ResumePage: React.FC = () => {
           </div>
 
           <div className="mt-4 space-y-4">
+            {extractedDraft && (
+              <div className="p-4 rounded-xl bg-[#F4F9FC] border border-sky-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-mono uppercase tracking-wider text-[#0284C7]">
+                      Extracted Text Preview &amp; Review
+                    </p>
+                    <p className="text-xs text-slate-700 mt-0.5">
+                      {extractedDraft.original_filename} · {extractedDraft.page_count} page(s) ·{' '}
+                      {METHOD_LABELS[extractedDraft.extraction_method] || extractedDraft.extraction_method}
+                      {extractedDraft.ocr_pages.length > 0 &&
+                        ` · OCR pages: ${extractedDraft.ocr_pages.join(', ')}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExtractedDraft(null);
+                        setReviewedText('');
+                        setProcessingStage('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeReviewedText}
+                      disabled={analyzing || !reviewedText.trim()}
+                      className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-1.5 shadow-sm"
+                    >
+                      {analyzing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{analyzing ? 'Analyzing…' : 'Re-Analyze Edited Text'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  value={reviewedText}
+                  onChange={(e) => setReviewedText(e.target.value)}
+                  rows={8}
+                  aria-label="Extracted resume text preview"
+                  className="w-full rounded-xl bg-white border border-sky-200 p-3 text-xs font-mono text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0284C7]/30"
+                />
+                <p className="text-[11px] text-slate-500">
+                  Review or correct any extracted/OCR characters above, then click{' '}
+                  <span className="font-semibold text-slate-700">Re-Analyze Edited Text</span> to refresh diagnostics.
+                  Storage: {extractedDraft.storage_backend} · DB:{' '}
+                  {backendStatus.connected
+                    ? backendStatus.databaseBackend === 'postgresql'
+                      ? 'Supabase PostgreSQL'
+                      : 'SQLite'
+                    : 'Disconnected'}
+                  .
+                </p>
+              </div>
+            )}
             <div>
               <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500 mb-1">
                 Education Extracted
               </p>
-              {resumeAnalysis.extractedEducation.map((ed) => (
-                <div
-                  key={ed.degree}
-                  className="p-3 rounded-xl bg-white border border-sky-100 flex flex-wrap items-center justify-between gap-2"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">{ed.degree}</p>
-                    <p className="text-xs text-slate-600">{ed.institution}</p>
+              {resumeAnalysis.extractedEducation.length > 0 ? (
+                resumeAnalysis.extractedEducation.map((ed) => (
+                  <div
+                    key={ed.degree}
+                    className="p-3 rounded-xl bg-white border border-sky-100 flex flex-wrap items-center justify-between gap-2 mb-2"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-slate-900">{ed.degree}</p>
+                      <p className="text-xs text-slate-600">{ed.institution}</p>
+                    </div>
+                    <div className="text-right text-xs text-slate-700 font-mono">
+                      <p>{ed.period}</p>
+                      {ed.gpa && <p className="text-emerald-600 font-semibold">GPA {ed.gpa}</p>}
+                    </div>
                   </div>
-                  <div className="text-right text-xs text-slate-700 font-mono">
-                    <p>{ed.period}</p>
-                    {ed.gpa && <p className="text-emerald-600 font-semibold">GPA {ed.gpa}</p>}
-                  </div>
-                </div>
-              ))}
+                ))
+              ) : (
+                <p className="text-xs text-slate-500 p-3 rounded-xl bg-white border border-sky-100">
+                  No education lines explicitly matched in extracted document text.
+                </p>
+              )}
             </div>
 
             <div>
@@ -290,29 +476,35 @@ export const ResumePage: React.FC = () => {
               <p className="text-xs text-slate-700 leading-relaxed mb-3">
                 {resumeAnalysis.experienceSummary}
               </p>
-              <div className="grid sm:grid-cols-2 gap-3">
-                {resumeAnalysis.extractedProjects.map((proj) => (
-                  <div
-                    key={proj.name}
-                    className="p-3 rounded-xl bg-white border border-sky-100"
-                  >
-                    <p className="text-xs font-semibold text-slate-900">{proj.name}</p>
-                    <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
-                      {proj.summary}
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {proj.technologies.map((t) => (
-                        <span
-                          key={t}
-                          className="px-2 py-0.5 rounded bg-sky-50 border border-sky-100 text-[10px] font-medium text-[#0284C7]"
-                        >
-                          {t}
-                        </span>
-                      ))}
+              {resumeAnalysis.extractedProjects.length > 0 ? (
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {resumeAnalysis.extractedProjects.map((proj) => (
+                    <div
+                      key={proj.name}
+                      className="p-3 rounded-xl bg-white border border-sky-100"
+                    >
+                      <p className="text-xs font-semibold text-slate-900">{proj.name}</p>
+                      <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                        {proj.summary}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {proj.technologies.map((t) => (
+                          <span
+                            key={t}
+                            className="px-2 py-0.5 rounded bg-sky-50 border border-sky-100 text-[10px] font-medium text-[#0284C7]"
+                          >
+                            {t}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 p-3 rounded-xl bg-white border border-sky-100">
+                  No project lines detected in the uploaded document text.
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -422,6 +614,134 @@ export const ResumePage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {((resumeAnalysis.skillRecommendations && resumeAnalysis.skillRecommendations.length > 0) ||
+        (resumeAnalysis.technologiesToLearnNext && resumeAnalysis.technologiesToLearnNext.length > 0)) && (
+        <div className="grid lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-6 matte-card rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="text-[11px] font-mono uppercase tracking-wider text-[#0284C7]">
+                  Personalized From Extracted Resume
+                </span>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5 flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-[#0284C7]" />
+                  <span>Skill Recommendations</span>
+                </h3>
+              </div>
+              {resumeAnalysis.inferredTargetRole && (
+                <span className="px-2.5 py-1 rounded-full bg-sky-50 border border-sky-200 text-[11px] font-mono text-[#0369A1]">
+                  Track: {resumeAnalysis.inferredTargetRole}
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              {(resumeAnalysis.skillRecommendations ?? []).map((rec) => (
+                <div
+                  key={rec.skill}
+                  className="p-3.5 rounded-xl bg-[#F4F9FC] border border-sky-100 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">{rec.skill}</span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white border border-sky-100 text-slate-600">
+                        {rec.category}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {typeof rec.market_demand_pct === 'number' && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700">
+                          {rec.market_demand_pct.toFixed(1)}% market demand
+                        </span>
+                      )}
+                      <span
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                          rec.priority === 'High'
+                            ? 'bg-amber-50 border border-amber-200 text-amber-700'
+                            : 'bg-sky-50 border border-sky-200 text-[#0369A1]'
+                        }`}
+                      >
+                        {rec.priority} Priority
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">{rec.reason}</p>
+                  {rec.resource_url && rec.resource_title && (
+                    <a
+                      href={rec.resource_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0284C7] hover:underline"
+                    >
+                      <span>{rec.resource_title}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-6 matte-card rounded-2xl p-6 space-y-4">
+            <div>
+              <span className="text-[11px] font-mono uppercase tracking-wider text-[#0284C7]">
+                Next Stack Progression
+              </span>
+              <h3 className="text-base font-bold text-slate-900 mt-0.5 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#0284C7]" />
+                <span>Technologies to Learn Next</span>
+              </h3>
+            </div>
+
+            <div className="space-y-3">
+              {(resumeAnalysis.technologiesToLearnNext ?? []).map((tech) => (
+                <div
+                  key={tech.technology}
+                  className="p-3.5 rounded-xl bg-[#F4F9FC] border border-sky-100 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">{tech.technology}</span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white border border-sky-100 text-slate-600">
+                        {tech.category}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {typeof tech.market_demand_pct === 'number' && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700">
+                          {tech.market_demand_pct.toFixed(1)}% postings
+                        </span>
+                      )}
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-100 text-[#0369A1]">
+                        {tech.stage}
+                      </span>
+                    </div>
+                  </div>
+
+                  {tech.paired_with.length > 0 && (
+                    <p className="text-[11px] font-mono text-[#0284C7]">
+                      Builds on your resume: {tech.paired_with.join(', ')}
+                    </p>
+                  )}
+                  <p className="text-xs text-slate-600 leading-relaxed">{tech.reason}</p>
+                  {tech.resource_url && tech.resource_title && (
+                    <a
+                      href={tech.resource_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0284C7] hover:underline"
+                    >
+                      <span>{tech.resource_title}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

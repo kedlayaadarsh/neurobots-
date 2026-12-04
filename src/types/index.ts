@@ -104,14 +104,41 @@ export interface CareerMatchEvaluation {
   estimatedWeeksToReady: number;
 }
 
+export interface ResumeSkillRecommendation {
+  skill: string;
+  category: string;
+  priority: 'High' | 'Medium' | string;
+  reason: string;
+  market_demand_pct?: number | null;
+  resource_title?: string | null;
+  resource_url?: string | null;
+}
+
+export interface ResumeTechnologyNext {
+  technology: string;
+  category: string;
+  stage: 'Immediate Next' | 'Short-Term Stack' | 'Production Scale' | string;
+  paired_with: string[];
+  reason: string;
+  market_demand_pct?: number | null;
+  resource_title?: string | null;
+  resource_url?: string | null;
+}
+
 export interface ResumeAnalysisResult {
   id: string;
+  documentId?: string | null;
   fileName: string;
   fileSizeLabel: string;
-  fileType: 'PDF' | 'DOCX';
+  fileType: 'PDF' | 'DOCX' | 'TXT';
   analyzedAt: string;
   extractorUsed?: string;
+  pageCount?: number;
+  ocrPages?: number[];
   extractedTextPreview?: string;
+  inferredTargetRole?: string;
+  skillRecommendations?: ResumeSkillRecommendation[];
+  technologiesToLearnNext?: ResumeTechnologyNext[];
   isSimulatedFallback?: boolean;
   compatibilityScore: number; // Illustrative resume completeness & role alignment
   completenessScore: number;

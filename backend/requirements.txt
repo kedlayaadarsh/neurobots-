@@ -9,11 +9,14 @@ python-multipart==0.0.34
 python-docx==1.2.0
 PyMuPDF==2.2
 pypdf>=5.0.0
+pytesseract>=0.3.13
+Pillow>=11.0.0
 
 # Database and migrations
 alembic==1.20.1
 psycopg==3.3.9
 psycopg-binary==3.3.9
+pg8000>=1.31.5
 pydantic-settings==2.16.3
 
 # AI and LLM integrations

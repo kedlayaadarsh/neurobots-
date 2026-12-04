@@ -20,6 +20,7 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 ADZUNA_BASE_URL = "https://api.adzuna.com/v1/api/jobs"
+DEFAULT_BROAD_IT_WHAT = "software developer python java sql react cloud"
 
 
 class AdzunaError(Exception):
@@ -199,7 +200,7 @@ async def _get_page_with_retry(
 
 async def fetch_india_it_jobs(
     *,
-    what: str = "software developer python java sql react cloud",
+    what: str = DEFAULT_BROAD_IT_WHAT,
     where: str | None = None,
     max_pages: int | None = None,
     results_per_page: int | None = None,
@@ -226,6 +227,9 @@ async def fetch_india_it_jobs(
     if transport is not None:
         client_kwargs["transport"] = transport
 
+    clean_what = (what or DEFAULT_BROAD_IT_WHAT).strip()
+    use_or_query = clean_what == DEFAULT_BROAD_IT_WHAT or len(clean_what.split()) > 3
+
     async with httpx.AsyncClient(**client_kwargs) as client:
         for page in range(1, pages + 1):
             url = f"{ADZUNA_BASE_URL}/{country}/search/{page}"
@@ -234,7 +238,7 @@ async def fetch_india_it_jobs(
                 "app_key": app_key,
                 "results_per_page": per_page,
                 "category": "it-jobs",
-                "what": what,
+                ("what_or" if use_or_query else "what"): clean_what,
                 "max_days_old": max_days_old,
                 "sort_by": "date",
                 "content-type": "application/json",

@@ -43,7 +43,7 @@ class InterviewSessionRecord(Base):
 
 def _import_all_models() -> None:
     # Ensure both core relational tables and SkillSight activity tables register on Base.metadata.
-    from app.models import industry, profile, roadmap, role, role_skill, skill, user_skill  # noqa: F401
+    from app.models import document, industry, profile, roadmap, role, role_skill, skill, user_skill  # noqa: F401
 
 
 def seed_initial_catalog() -> None:

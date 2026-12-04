@@ -1,83 +1,61 @@
 
-from fastapi import APIRouter, UploadFile, File, HTTPException
 from uuid import UUID
 
-from fastapi import Depends
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.profile import Profile
 from app.models.skill import Skill
+from app.services.document_extractor import DocumentExtractionError, extract_document_text
+from app.services.document_storage import (
+    DocumentStorageError,
+    DocumentValidationError,
+    store_private_document,
+    validate_uploaded_document,
+)
 from app.services.skill_detector import detect_skills
-
-from app.services.resume_parser import extract_resume_text
 
 router = APIRouter(
     prefix="/api/resumes",
     tags=["Resume Analyzer"]
 )
 
-MAX_FILE_SIZE = 5 * 1024 * 1024
-
 
 @router.post("/upload")
 async def upload_resume(file: UploadFile = File(...)):
-
-    if not file.filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Filename is missing"
-        )
-
-    extension = file.filename.lower().rsplit(".", 1)[-1]
-
-    if extension not in ["pdf", "docx"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF and DOCX files are supported"
-        )
-
-    file_bytes = await file.read(MAX_FILE_SIZE + 1)
-
-    if len(file_bytes) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=413,
-            detail="File size must be less than 5 MB"
-        )
-
-    if not file_bytes:
-        raise HTTPException(
-            status_code=400,
-            detail="Uploaded file is empty"
-        )
+    limit = max(1, settings.max_upload_bytes)
+    file_bytes = await file.read(limit + 1)
 
     try:
-        extracted_text = extract_resume_text(
+        validated = validate_uploaded_document(
             file.filename,
-            file_bytes
+            file.content_type,
+            file_bytes,
+            max_bytes=limit,
         )
-
-        if not extracted_text:
-            raise HTTPException(
-                status_code=422,
-                detail="No readable text found in the resume"
-            )
-
-        return {
-            "message": "Resume uploaded and processed successfully",
-            "filename": file.filename,
-            "characters_extracted": len(extracted_text),
-            "extracted_text": extracted_text
-        }
-
-    except HTTPException:
-        raise
-
-    except Exception:
+        extraction = extract_document_text(validated.extension, file_bytes)
+    except DocumentValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except DocumentExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except Exception as exc:
         raise HTTPException(
             status_code=422,
-            detail="Could not process this resume. Check the file format."
-        )
+            detail="Could not process this resume. Check the file format.",
+        ) from exc
+
+    return {
+        "message": "Resume uploaded and processed successfully",
+        "filename": validated.original_filename,
+        "page_count": extraction.page_count,
+        "ocr_pages": extraction.ocr_pages,
+        "extraction_method": extraction.extraction_method,
+        "processing_status": extraction.processing_status,
+        "characters_extracted": len(extraction.extracted_text),
+        "extracted_text": extraction.extracted_text,
+    }
 
 
 @router.post("/analyze/{profile_id}")
@@ -96,55 +74,44 @@ async def analyze_resume(
             detail="Student profile not found"
         )
 
-    if not file.filename:
-        raise HTTPException(
-            status_code=400,
-            detail="Filename is missing"
-        )
-
-    extension = file.filename.lower().rsplit(".", 1)[-1]
-
-    if extension not in ["pdf", "docx"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF and DOCX files are supported"
-        )
-
-    file_bytes = await file.read(5 * 1024 * 1024 + 1)
-
-    if len(file_bytes) > 5 * 1024 * 1024:
-        raise HTTPException(
-            status_code=413,
-            detail="File size must be less than 5 MB"
-        )
+    limit = max(1, settings.max_upload_bytes)
+    file_bytes = await file.read(limit + 1)
 
     try:
-        resume_text = extract_resume_text(
+        validated = validate_uploaded_document(
             file.filename,
-            file_bytes
+            file.content_type,
+            file_bytes,
+            max_bytes=limit,
         )
-    except Exception:
+        stored = await store_private_document(str(profile_id), validated, file_bytes)
+        extraction = extract_document_text(validated.extension, file_bytes)
+    except DocumentValidationError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except DocumentStorageError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except DocumentExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except Exception as exc:
         raise HTTPException(
             status_code=422,
-            detail="Could not extract text from this resume"
-        )
-
-    if not resume_text:
-        raise HTTPException(
-            status_code=422,
-            detail="No readable text found in the resume"
-        )
+            detail="Could not extract text from this resume",
+        ) from exc
 
     available_skills = db.query(Skill).all()
 
     detected_skills = detect_skills(
-        resume_text,
+        extraction.extracted_text,
         available_skills
     )
 
     return {
         "message": "Resume analysis completed",
         "student": profile.name,
+        "page_count": extraction.page_count,
+        "ocr_pages": extraction.ocr_pages,
+        "extraction_method": extraction.extraction_method,
+        "storage_backend": stored.storage_backend,
         "detected_skills_count": len(detected_skills),
         "detected_skills": detected_skills,
         "note": "Detected skills are suggestions. Confirm proficiency before adding them to the Skill Digital Twin."

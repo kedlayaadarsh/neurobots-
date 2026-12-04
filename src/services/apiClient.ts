@@ -301,16 +301,73 @@ export interface BackendReversePlanResponse {
   application_prep_timeline: string[];
 }
 
+export interface BackendDocumentPageDetail {
+  page_number: number;
+  method: string;
+  ocr_used: boolean;
+  character_count: number;
+}
+
+export interface BackendDocumentExtractResponse {
+  document_id: string;
+  original_filename: string;
+  mime_type: string;
+  file_size_bytes: number;
+  extracted_text: string;
+  page_count: number;
+  ocr_pages: number[];
+  extraction_method: string;
+  processing_status: string;
+  storage_backend: string;
+  page_details: BackendDocumentPageDetail[];
+  created_at?: string | null;
+}
+
 export interface BackendResumeAnalyzeResponse {
+  document_id?: string | null;
   file_name: string;
   extractor_used: string;
+  page_count?: number;
+  ocr_pages?: number[];
   character_count: number;
   extracted_text_preview?: string;
+  extracted_text?: string;
   detected_email?: string | null;
   detected_portfolio?: string | null;
   detected_name_guess?: string | null;
+  extracted_education?: Array<{
+    degree: string;
+    institution: string;
+    period: string;
+    gpa?: string;
+  }>;
+  extracted_projects?: Array<{
+    name: string;
+    summary: string;
+    technologies: string[];
+  }>;
   extracted_skills: string[];
   extracted_soft_skills?: string[];
+  inferred_target_role?: string;
+  skill_recommendations?: Array<{
+    skill: string;
+    category: string;
+    priority: string;
+    reason: string;
+    market_demand_pct?: number | null;
+    resource_title?: string | null;
+    resource_url?: string | null;
+  }>;
+  technologies_to_learn_next?: Array<{
+    technology: string;
+    category: string;
+    stage: string;
+    paired_with: string[];
+    reason: string;
+    market_demand_pct?: number | null;
+    resource_title?: string | null;
+    resource_url?: string | null;
+  }>;
   completeness_score: number;
   compatibility_score: number;
   ats_diagnostics?: Array<{
@@ -430,14 +487,83 @@ export const skillSightApi = {
       { method: 'PUT', body: payload }
     ),
 
-  // Resume Intelligence
+  // Resume Intelligence & Document Extraction / OCR
+  extractDocumentWithProgress: (
+    file: File,
+    studentId: string,
+    onUploadProgress?: (pct: number) => void
+  ): Promise<BackendDocumentExtractResponse> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE_URL}/api/documents/extract`, true);
+      xhr.timeout = 90000;
+      xhr.setRequestHeader('X-Student-Id', studentId || 'alex-johnson');
+
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && onUploadProgress) {
+          onUploadProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
+        }
+      };
+
+      xhr.onload = () => {
+        let parsed: unknown = null;
+        if (xhr.responseText) {
+          try {
+            parsed = JSON.parse(xhr.responseText);
+          } catch {
+            parsed = xhr.responseText;
+          }
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(parsed as BackendDocumentExtractResponse);
+          return;
+        }
+        const detail =
+          typeof parsed === 'object' && parsed !== null && 'detail' in parsed
+            ? String((parsed as { detail: unknown }).detail)
+            : typeof parsed === 'string' && parsed
+            ? parsed
+            : `Document extraction failed with HTTP ${xhr.status}`;
+        reject(new ApiError(detail, xhr.status, detail, false));
+      };
+
+      xhr.onerror = () => {
+        const msg = 'Unable to reach the SkillSight FastAPI backend. Ensure it is running.';
+        reject(new ApiError(msg, 0, msg, true));
+      };
+
+      xhr.ontimeout = () => {
+        const msg = 'Document extraction timed out while running text/OCR processing.';
+        reject(new ApiError(msg, 0, msg, true));
+      };
+
+      const formData = new FormData();
+      formData.append('file', file);
+      xhr.send(formData);
+    }),
+
+  analyzeReviewedResumeText: (payload: {
+    document_id?: string | null;
+    file_name: string;
+    extracted_text: string;
+    extraction_method: string;
+    page_count: number;
+    ocr_pages: number[];
+    target_role?: string;
+  }) =>
+    apiRequest<BackendResumeAnalyzeResponse>('/api/resume/analyze-text', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 15000,
+    }),
+
   analyzeResumeFile: (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
     return apiRequest<BackendResumeAnalyzeResponse>('/api/resume/analyze', {
       method: 'POST',
       body: formData,
-      timeoutMs: 15000,
+      timeoutMs: 60000,
     });
   },
 

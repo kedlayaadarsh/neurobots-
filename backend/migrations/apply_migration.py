@@ -8,7 +8,19 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from sqlalchemy import text
+
 from app.core.config import settings  # noqa: E402
+from app.core.database import engine  # noqa: E402
+
+
+def _split_sql_statements(sql_text: str) -> list[str]:
+    """Split SQL migration script into non-empty statements, stripping '--' comments."""
+    cleaned_lines = [
+        line for line in sql_text.splitlines() if not line.lstrip().startswith("--")
+    ]
+    cleaned = "\n".join(cleaned_lines)
+    return [stmt.strip() for stmt in cleaned.split(";") if stmt.strip()]
 
 
 def apply_industry_migration() -> None:
@@ -29,20 +41,21 @@ def apply_industry_migration() -> None:
 
     try:
         import psycopg
-    except ImportError as exc:
-        raise RuntimeError(
-            "psycopg is not installed in the active Python environment. Install psycopg[binary] first."
-        ) from exc
 
-    conn_str = (
-        settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
-        .replace("postgresql+psycopg2://", "postgresql://", 1)
-        .replace("postgres://", "postgresql://", 1)
-    )
-    with psycopg.connect(conn_str) as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql_text)
-        conn.commit()
+        conn_str = (
+            settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+            .replace("postgresql+psycopg2://", "postgresql://", 1)
+            .replace("postgres://", "postgresql://", 1)
+        )
+        with psycopg.connect(conn_str) as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql_text)
+            conn.commit()
+    except Exception:
+        statements = _split_sql_statements(sql_text)
+        with engine.begin() as conn:
+            for stmt in statements:
+                conn.execute(text(stmt))
 
     print("Successfully applied 001_industry_intelligence.sql to Supabase PostgreSQL.")
 
