@@ -61,7 +61,7 @@ async def analyze_interview_report(setup: dict[str, Any], report: dict[str, Any]
     if not settings.is_live_llm:
         return {
             "available": False,
-            "notice": "AI report analysis is disabled. Add LLM_API_KEY and set MOCK_MODE=false to enable it.",
+            "notice": "AI report analysis is disabled. Add LLM_API_KEY or OPENAI_API_KEY and set MOCK_MODE=false to enable it.",
         }
 
     evidence_text = "\n".join(

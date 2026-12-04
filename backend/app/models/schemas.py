@@ -205,6 +205,12 @@ class InterviewStartResponse(BaseModel):
     first_question: InterviewQuestionPayload
 
 
+class LiveKitVoiceTokenRequest(BaseModel):
+    session_id: str
+    setup: InterviewSetupRequest
+    first_question: InterviewQuestionPayload
+
+
 class InterviewTurnEvaluateRequest(BaseModel):
     session_id: str
     setup: InterviewSetupRequest

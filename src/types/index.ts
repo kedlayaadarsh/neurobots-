@@ -251,8 +251,8 @@ export interface InterviewReport {
   answerStructureScore: number;
   // Speech-based indicators (explicitly separated from content metrics)
   speechIndicators: {
-    wordsPerMinute: number;
-    paceLabel: 'Measured' | 'Optimal' | 'Fast';
+    wordsPerMinute: number | null;
+    paceLabel: 'Measured' | 'Optimal' | 'Fast' | 'Unavailable';
     fillerWordCount: number;
     pauseBalanceLabel: string;
     isSimulated: boolean;

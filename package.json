@@ -11,6 +11,7 @@
   "dependencies": {
     "@xyflow/react": "^12.4.4",
     "framer-motion": "^12.4.7",
+    "livekit-client": "^2.26.2",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

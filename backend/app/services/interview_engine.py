@@ -140,6 +140,18 @@ QUESTION_POOL: dict[str, list[dict]] = {
 }
 
 
+def _unique_concepts(concepts: list[str]) -> list[str]:
+    unique: list[str] = []
+    seen: set[str] = set()
+    for concept in concepts:
+        label = concept.strip()
+        key = label.casefold()
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(label)
+    return unique
+
+
 def build_personalized_first_question(setup: InterviewSetupRequest) -> InterviewStartResponse:
     session_id = f"int-{uuid.uuid4().hex[:10]}"
     company_note = f" focused on {setup.company_name}" if setup.company_name.strip() else ""
@@ -228,6 +240,10 @@ def _pick_dynamic_followup_or_next(
             )
             concepts = [focus_concept, "complexity", "example", "edge", "tradeoff"]
 
+        # A missing first concept can also appear in the fixed follow-up rubric.
+        # Keep evidence concepts unique so feedback and coverage scores are fair.
+        concepts = _unique_concepts(concepts)
+
         return InterviewQuestionPayload(
             id=f"followup-{current_q.id}-{len(asked_ids)}",
             prompt=prompt,
@@ -273,10 +289,11 @@ async def evaluate_turn_and_generate_next(
     words = [w for w in req.answer_text.strip().split() if w]
     word_count = len(words)
 
-    matched = [c for c in req.current_question.expected_concepts if c.lower() in lower]
-    missing = [c for c in req.current_question.expected_concepts if c.lower() not in lower]
+    expected_concepts = _unique_concepts(req.current_question.expected_concepts)
+    matched = [c for c in expected_concepts if c.lower() in lower]
+    missing = [c for c in expected_concepts if c.lower() not in lower]
 
-    coverage = len(matched) / max(1, min(4, len(req.current_question.expected_concepts)))
+    coverage = len(matched) / max(1, min(4, len(expected_concepts)))
     length_factor = 1.0 if word_count >= 30 else 0.85 if word_count >= 16 else 0.55
 
     relevance = min(96, round(56 + coverage * 36 * length_factor))

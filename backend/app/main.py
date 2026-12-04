@@ -2,6 +2,8 @@
 """SkillSight FastAPI Application Entrypoint."""
 from __future__ import annotations
 import logging
+import json
+import uuid
 
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -39,6 +41,7 @@ from .models.schemas import (
     InterviewTurnEvaluateRequest,
     InterviewTurnEvaluation,
     InterviewReportAnalysisRequest,
+    LiveKitVoiceTokenRequest,
     JobMatchAssessment,
     ProjectBrief,
     ProjectEvaluationResponse,
@@ -158,6 +161,66 @@ def adaptive_interview_plan(req: AdaptiveInterviewRequest) -> AdaptiveInterviewR
 @app.post("/api/interview/start", response_model=InterviewStartResponse)
 def start_realtime_interview(setup: InterviewSetupRequest) -> InterviewStartResponse:
     return build_personalized_first_question(setup)
+
+
+@app.post("/api/interview/livekit-token")
+def create_livekit_voice_token(req: LiveKitVoiceTokenRequest) -> dict:
+    """Issue a short-lived room token and dispatch the voice interviewer."""
+    if not settings.is_livekit_configured:
+        raise HTTPException(
+            status_code=503,
+            detail="LiveKit voice is not configured. Set LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in backend/.env.",
+        )
+
+    try:
+        from livekit import api
+
+        room_name = f"skillsight-interview-{uuid.uuid4().hex}"
+        identity = f"candidate-{uuid.uuid4().hex}"
+        metadata = json.dumps(
+            {
+                "session_id": req.session_id,
+                "setup": req.setup.model_dump(),
+                "first_question": req.first_question.model_dump(),
+            }
+        )
+        dispatch_args = {
+            "agent_name": settings.livekit_agent_name,
+            "metadata": metadata,
+        }
+        if settings.livekit_agent_deployment:
+            dispatch_args["deployment"] = settings.livekit_agent_deployment
+        token = (
+            api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
+            .with_identity(identity)
+            .with_name(req.setup.student_name)
+            .with_grants(
+                api.VideoGrants(
+                    room_join=True,
+                    room=room_name,
+                    can_publish=True,
+                    can_subscribe=True,
+                )
+            )
+            .with_room_config(
+                api.RoomConfiguration(
+                    agents=[api.RoomAgentDispatch(**dispatch_args)]
+                )
+            )
+        )
+        return {
+            "server_url": settings.livekit_url,
+            "token": token.to_jwt(),
+            "room_name": room_name,
+            "identity": identity,
+            "agent_name": settings.livekit_agent_name,
+        }
+    except Exception as exc:
+        logger.exception("Could not create LiveKit voice token")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not prepare the LiveKit interview room. Check LiveKit credentials and agent configuration.",
+        ) from exc
 
 
 @app.post("/api/interview/turn", response_model=InterviewTurnEvaluation)

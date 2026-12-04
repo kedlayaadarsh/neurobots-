@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import type { Room as LiveKitRoom } from 'livekit-client';
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,7 +14,6 @@ import {
   Pause,
   PhoneOff,
   Play,
-  Send,
   Sparkles,
   Upload,
   Video,
@@ -30,6 +30,7 @@ import {
 import {
   DynamicQuestion,
   RealtimeInterviewSetup,
+  createLiveKitVoiceToken,
   evaluateRealtimeTurn,
   finalizeRealtimeReport,
   startRealtimeSession,
@@ -42,37 +43,6 @@ import {
   InterviewTypeOption,
 } from '../types';
 import { ScoreBadge } from '../components/common/ScoreBadge';
-
-interface BrowserSpeechRecognition extends EventTarget {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-interface SpeechRecognitionResultEvent {
-  resultIndex: number;
-  results: {
-    length: number;
-    [idx: number]: {
-      isFinal: boolean;
-      [alt: number]: { transcript: string };
-    };
-  };
-}
-
-function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
-  if (typeof window === 'undefined') return null;
-  const win = window as unknown as {
-    SpeechRecognition?: new () => BrowserSpeechRecognition;
-    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
 
 export const MockInterviewPage: React.FC = () => {
   const {
@@ -107,12 +77,6 @@ export const MockInterviewPage: React.FC = () => {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const levelRafRef = useRef<number>(0);
 
-  const speechRecSupported = useMemo(() => Boolean(getSpeechRecognitionCtor()), []);
-  const ttsSupported = useMemo(
-    () => typeof window !== 'undefined' && 'speechSynthesis' in window,
-    []
-  );
-
   // Live Interview Room state
   const [inRoom, setInRoom] = useState(false);
   const [sessionId, setSessionId] = useState('');
@@ -131,23 +95,44 @@ export const MockInterviewPage: React.FC = () => {
   const [paused, setPaused] = useState(false);
 
   const [transcript, setTranscript] = useState('');
-  const [interimText, setInterimText] = useState('');
-  const [inputMode, setInputMode] = useState<'typed' | 'live-speech'>('typed');
-  const [silenceCountdown, setSilenceCountdown] = useState<number | null>(null);
+  const [speechError, setSpeechError] = useState('');
   const [remainingSeconds, setRemainingSeconds] = useState(30 * 60);
+  const [liveKitConnected, setLiveKitConnected] = useState(false);
+  const [startingInterview, setStartingInterview] = useState(false);
 
   // Focus & Attention Monitor state
   const [focusEvents, setFocusEvents] = useState<FocusMonitorEvent[]>([]);
   const [attentionWarning, setAttentionWarning] = useState<string | null>(null);
 
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const silenceTimerRef = useRef<number | null>(null);
+  const liveKitRoomRef = useRef<LiveKitRoom | null>(null);
+  const remoteAudioElementsRef = useRef<Set<HTMLMediaElement>>(new Set());
+  const currentQuestionRef = useRef<DynamicQuestion | null>(null);
+  const candidateTranscriptRef = useRef('');
+  const roomIdentityRef = useRef('');
+  const sessionIdRef = useRef('');
+  const currentDifficultyRef = useRef<InterviewDifficulty>('Intermediate');
+  const receivedTranscriptionIdsRef = useRef<Set<string>>(new Set());
+  const speakerEnabledRef = useRef(true);
+  const turnsRef = useRef<InterviewTurn[]>([]);
+  const askedIdsRef = useRef<string[]>([]);
   const questionStartRef = useRef<number>(Date.now());
   const transcriptRef = useRef('');
 
   useEffect(() => {
     transcriptRef.current = transcript;
   }, [transcript]);
+
+  useEffect(() => {
+    currentQuestionRef.current = currentQuestion;
+  }, [currentQuestion]);
+
+  useEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
+
+  useEffect(() => {
+    askedIdsRef.current = askedIds;
+  }, [askedIds]);
 
   const stopMediaTracks = useCallback(() => {
     cancelAnimationFrame(levelRafRef.current);
@@ -161,36 +146,23 @@ export const MockInterviewPage: React.FC = () => {
     }
   }, []);
 
-  const stopRecognition = useCallback(() => {
-    if (silenceTimerRef.current) {
-      window.clearInterval(silenceTimerRef.current);
-      silenceTimerRef.current = null;
-    }
-    setSilenceCountdown(null);
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {
-        // ignore stop errors
-      }
-      recognitionRef.current = null;
-    }
+  const disconnectLiveKit = useCallback(async () => {
+    const room = liveKitRoomRef.current;
+    liveKitRoomRef.current = null;
+    if (room) await room.disconnect();
+    remoteAudioElementsRef.current.forEach((audio) => {
+      audio.remove();
+    });
+    remoteAudioElementsRef.current.clear();
+    setLiveKitConnected(false);
   }, []);
-
-  const stopSpeech = useCallback(() => {
-    if (ttsSupported) {
-      window.speechSynthesis.cancel();
-    }
-  }, [ttsSupported]);
 
   useEffect(() => {
     return () => {
-      stopRecognition();
-      stopSpeech();
+      void disconnectLiveKit();
       stopMediaTracks();
     };
-  }, [stopRecognition, stopSpeech, stopMediaTracks]);
+  }, [disconnectLiveKit, stopMediaTracks]);
 
   // Attach MediaStream to preview video elements
   const attachVideoStream = useCallback(() => {
@@ -360,12 +332,15 @@ export const MockInterviewPage: React.FC = () => {
   ]);
 
   const submitCurrentAnswer = useCallback(
-    async (explicitText?: string) => {
+    async (
+      explicitText?: string,
+      questionOverride?: DynamicQuestion | null,
+      advanceQuestion = true
+    ) => {
       const answer = (explicitText ?? transcriptRef.current).trim();
-      if (!answer || !currentQuestion) return;
+      const question = questionOverride ?? currentQuestionRef.current;
+      if (!answer || !question) return;
 
-      stopRecognition();
-      stopSpeech();
       setLiveStatus('Thinking');
 
       const elapsedSec = Math.max(
@@ -374,181 +349,172 @@ export const MockInterviewPage: React.FC = () => {
       );
       const setup = buildSetupPayload();
       const result = await evaluateRealtimeTurn({
-        sessionId,
+        sessionId: sessionIdRef.current,
         setup,
-        currentQuestion,
+        currentQuestion: question,
         answerText: answer,
-        inputMode,
+        inputMode: 'live-speech',
         durationSeconds: elapsedSec,
-        askedIds,
-        previousScores: turns.map((t) => t.answerScore),
+        askedIds: askedIdsRef.current,
+        previousScores: turnsRef.current.map((t) => t.answerScore),
       });
 
-      setTurns((prev) => [...prev, result.turn]);
-      setAskedIds((prev) => [...prev, currentQuestion.id]);
+      const nextTurns = [...turnsRef.current, result.turn];
+      turnsRef.current = nextTurns;
+      setTurns(nextTurns);
+      const nextAskedIds = [...askedIdsRef.current, question.id];
+      askedIdsRef.current = nextAskedIds;
+      setAskedIds(nextAskedIds);
       setCurrentDifficulty(result.nextDifficulty);
-      setCurrentQuestion(result.nextQuestion);
+      currentDifficultyRef.current = result.nextDifficulty;
       setEngineSource(result.engineSource);
-      setTranscript('');
-      setInterimText('');
-      setInputMode('typed');
+      if (advanceQuestion) {
+        currentQuestionRef.current = result.nextQuestion;
+        setCurrentQuestion(result.nextQuestion);
+        setTranscript('');
+        transcriptRef.current = '';
+      }
       questionStartRef.current = Date.now();
     },
     [
-      currentQuestion,
-      stopRecognition,
-      stopSpeech,
       buildSetupPayload,
-      sessionId,
-      inputMode,
-      askedIds,
-      turns,
     ]
   );
-
-  const startSpeechCapture = useCallback(() => {
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor || !micEnabled || paused) {
-      setLiveStatus(paused ? 'Paused' : 'Ready');
-      return;
-    }
-
-    stopRecognition();
-    const rec = new Ctor();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = 'en-US';
-    recognitionRef.current = rec;
-    setLiveStatus('Recording');
-
-    const resetSilenceTimer = () => {
-      if (silenceTimerRef.current) window.clearInterval(silenceTimerRef.current);
-      let secsLeft = 3;
-      setSilenceCountdown(null);
-      silenceTimerRef.current = window.setInterval(() => {
-        if (!transcriptRef.current.trim()) return;
-        secsLeft -= 1;
-        if (secsLeft <= 2 && secsLeft > 0) {
-          setSilenceCountdown(secsLeft);
-        }
-        if (secsLeft <= 0) {
-          if (silenceTimerRef.current) window.clearInterval(silenceTimerRef.current);
-          silenceTimerRef.current = null;
-          setSilenceCountdown(null);
-          void submitCurrentAnswer();
-        }
-      }, 1000);
-    };
-
-    rec.onresult = (event) => {
-      let finalChunk = '';
-      let interimChunk = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const txt = event.results[i][0]?.transcript ?? '';
-        if (event.results[i].isFinal) {
-          finalChunk += `${txt} `;
-        } else {
-          interimChunk += txt;
-        }
-      }
-      if (finalChunk.trim()) {
-        setTranscript((prev) => `${prev} ${finalChunk}`.trim());
-        setInputMode('live-speech');
-      }
-      setInterimText(interimChunk);
-      resetSilenceTimer();
-    };
-
-    rec.onerror = () => {
-      setLiveStatus('Ready');
-    };
-
-    rec.onend = () => {
-      setInterimText('');
-    };
-
-    try {
-      rec.start();
-      setLiveStatus('Listening');
-    } catch {
-      setLiveStatus('Ready');
-    }
-  }, [micEnabled, paused, stopRecognition, submitCurrentAnswer]);
-
-  const speakPromptAndListen = useCallback(
-    (textToSpeak: string) => {
-      if (!ttsSupported || !speakerEnabled) {
-        if (speechRecSupported && micEnabled && !paused) {
-          startSpeechCapture();
-        } else {
-          setLiveStatus('Listening');
-        }
-        return;
-      }
-
-      stopSpeech();
-      stopRecognition();
-      setLiveStatus('Speaking');
-
-      const utt = new SpeechSynthesisUtterance(textToSpeak);
-      utt.rate = 0.98;
-      utt.pitch = 0.96;
-      utt.onend = () => {
-        if (speechRecSupported && micEnabled && !paused) {
-          startSpeechCapture();
-        } else {
-          setLiveStatus('Listening');
-        }
-      };
-      utt.onerror = () => {
-        setLiveStatus('Listening');
-      };
-      window.speechSynthesis.speak(utt);
-    },
-    [
-      ttsSupported,
-      speakerEnabled,
-      speechRecSupported,
-      micEnabled,
-      paused,
-      stopSpeech,
-      stopRecognition,
-      startSpeechCapture,
-    ]
-  );
-
-  // Trigger TTS whenever a new question arrives in the live room
-  useEffect(() => {
-    if (inRoom && currentQuestion && !paused) {
-      speakPromptAndListen(currentQuestion.prompt);
-    }
-  }, [inRoom, currentQuestion?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleStartInterview = async () => {
-    const setup = buildSetupPayload();
-    const res = await startRealtimeSession(setup);
-    setSessionId(res.sessionId);
-    setEngineSource(res.engineSource);
-    setCurrentDifficulty(res.firstQuestion.difficulty);
-    setCurrentQuestion(res.firstQuestion);
-    setAskedIds([]);
-    setTurns([]);
-    setFocusEvents([]);
-    setAttentionWarning(null);
-    setRemainingSeconds(durationMinutes * 60);
-    setTranscript('');
-    setInterimText('');
-    setPaused(false);
-    questionStartRef.current = Date.now();
-    setInRoom(true);
+    setStartingInterview(true);
+    try {
+      const setup = buildSetupPayload();
+      const res = await startRealtimeSession(setup);
+      setSpeechError('');
+      const { Room, RoomEvent, Track } = await import('livekit-client');
+      sessionIdRef.current = res.sessionId;
+      currentQuestionRef.current = res.firstQuestion;
+      currentDifficultyRef.current = res.firstQuestion.difficulty;
+      turnsRef.current = [];
+      askedIdsRef.current = [];
+      candidateTranscriptRef.current = '';
+      receivedTranscriptionIdsRef.current.clear();
+      const credentials = await createLiveKitVoiceToken({
+        sessionId: res.sessionId,
+        setup,
+        firstQuestion: res.firstQuestion,
+      });
+      const room = new Room({ adaptiveStream: true, dynacast: true });
+      room.on(RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind !== Track.Kind.Audio) return;
+        const audio = track.attach();
+        audio.autoplay = true;
+        audio.volume = speakerEnabledRef.current ? 1 : 0;
+        audio.style.display = 'none';
+        document.body.appendChild(audio);
+        void audio.play().catch(() => {
+          setSpeechError('Your browser blocked the interviewer audio. Click the page once, then use the speaker control.');
+        });
+        remoteAudioElementsRef.current.add(audio);
+      });
+      room.on(RoomEvent.TrackUnsubscribed, (track) => {
+        track.detach().forEach((element) => {
+          remoteAudioElementsRef.current.delete(element);
+          element.remove();
+        });
+      });
+      room.on(RoomEvent.Disconnected, () => setLiveKitConnected(false));
+
+      room.registerTextStreamHandler('lk.transcription', async (reader, participantInfo) => {
+        try {
+          if (receivedTranscriptionIdsRef.current.has(reader.info.id)) return;
+          receivedTranscriptionIdsRef.current.add(reader.info.id);
+          const text = (await reader.readAll()).trim();
+          const attributes = reader.info.attributes as Record<string, string> | undefined;
+          if (!text || attributes?.['lk.transcription_final'] === 'false') return;
+
+          if (participantInfo.identity === roomIdentityRef.current) {
+            const combined = `${candidateTranscriptRef.current} ${text}`.trim();
+            candidateTranscriptRef.current = combined;
+            transcriptRef.current = combined;
+            setTranscript(combined);
+            setSpeechError('');
+            setLiveStatus('Listening');
+            return;
+          }
+
+          setLiveStatus('Speaking');
+          const answer = candidateTranscriptRef.current.trim();
+          const previousQuestion = currentQuestionRef.current;
+          if (answer && previousQuestion) {
+            await submitCurrentAnswer(answer, previousQuestion, false);
+            candidateTranscriptRef.current = '';
+            transcriptRef.current = '';
+            setTranscript('');
+            const nextQuestion: DynamicQuestion = {
+              id: `livekit-${Date.now()}`,
+              prompt: text,
+              category: previousQuestion.category,
+              difficulty: currentDifficultyRef.current,
+              expectedConcepts: previousQuestion.expectedConcepts,
+              isFollowUp: true,
+            };
+            currentQuestionRef.current = nextQuestion;
+            setCurrentQuestion(nextQuestion);
+          } else if (turnsRef.current.length > 0 && previousQuestion) {
+            const updatedQuestion = {
+              ...previousQuestion,
+              prompt: `${previousQuestion.prompt} ${text}`.trim(),
+            };
+            currentQuestionRef.current = updatedQuestion;
+            setCurrentQuestion(updatedQuestion);
+          }
+          setLiveStatus('Listening');
+        } catch (error) {
+          console.error('Could not read LiveKit transcription stream', error);
+          setSpeechError('The LiveKit transcript stream was interrupted. Keep speaking after the interviewer finishes.');
+        }
+      });
+
+      roomIdentityRef.current = credentials.identity;
+      setSessionId(res.sessionId);
+      setEngineSource('FastAPI Backend');
+      setCurrentDifficulty(res.firstQuestion.difficulty);
+      setCurrentQuestion(res.firstQuestion);
+      setAskedIds([]);
+      setTurns([]);
+      setFocusEvents([]);
+      setAttentionWarning(null);
+      setRemainingSeconds(durationMinutes * 60);
+      liveKitRoomRef.current = room;
+      await room.connect(credentials.serverUrl, credentials.token);
+      await room.localParticipant.setMicrophoneEnabled(true);
+      setLiveKitConnected(true);
+      currentQuestionRef.current = res.firstQuestion;
+      currentDifficultyRef.current = res.firstQuestion.difficulty;
+      transcriptRef.current = '';
+      setTranscript('');
+      setPaused(false);
+      questionStartRef.current = Date.now();
+      setInRoom(true);
+      setLiveStatus('Listening');
+    } catch (error) {
+      await disconnectLiveKit();
+      const message = error instanceof Error ? error.message : 'Could not join the LiveKit room.';
+      setSpeechError(message);
+      pushToast({ title: 'Voice interview could not start', description: message, variant: 'error' });
+    } finally {
+      setStartingInterview(false);
+    }
   };
 
   const handleEndInterview = async () => {
-    stopRecognition();
-    stopSpeech();
+    const finalAnswer = candidateTranscriptRef.current.trim();
+    if (finalAnswer && currentQuestionRef.current) {
+      await submitCurrentAnswer(finalAnswer, currentQuestionRef.current, false);
+      candidateTranscriptRef.current = '';
+    }
+    await disconnectLiveKit();
     stopMediaTracks();
 
-    if (turns.length === 0) {
+    const completedTurns = turnsRef.current;
+    if (completedTurns.length === 0) {
       setInRoom(false);
       pushToast({
         title: 'Interview Ended',
@@ -561,7 +527,7 @@ export const MockInterviewPage: React.FC = () => {
     const report = await finalizeRealtimeReport({
       sessionId,
       setup: buildSetupPayload(),
-      turns,
+      turns: completedTurns,
       focusEvents,
       engineSource,
     });
@@ -569,7 +535,7 @@ export const MockInterviewPage: React.FC = () => {
     setInRoom(false);
     pushToast({
       title: 'Interview Report Generated',
-      description: `Overall score: ${report.overallScore}% across ${turns.length} question(s).`,
+      description: `Overall score: ${report.overallScore}% across ${completedTurns.length} question(s).`,
       variant: 'success',
     });
     navigate('/interview-report');
@@ -589,12 +555,9 @@ export const MockInterviewPage: React.FC = () => {
     mediaStreamRef.current?.getAudioTracks().forEach((t) => {
       t.enabled = next;
     });
-    if (!next) {
-      stopRecognition();
-      setLiveStatus('Ready');
-    } else if (inRoom && !paused && speechRecSupported) {
-      startSpeechCapture();
-    }
+    void liveKitRoomRef.current?.localParticipant.setMicrophoneEnabled(next);
+    if (!next) setLiveStatus('Ready');
+    else if (inRoom && !paused) setLiveStatus('Listening');
   };
 
   const formatTimer = (sec: number) => {
@@ -717,14 +680,9 @@ export const MockInterviewPage: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => speakPromptAndListen(currentQuestion.prompt)}
-                  className="text-xs font-semibold text-[#0284C7] hover:underline inline-flex items-center gap-1"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  Repeat Question
-                </button>
+                <span className="text-[11px] font-medium text-emerald-700">
+                  {liveKitConnected ? 'LiveKit voice connected' : 'Connecting to voice room…'}
+                </span>
               </div>
               <p className="text-base sm:text-lg font-semibold text-slate-900 leading-relaxed">
                 “{currentQuestion.prompt}”
@@ -736,60 +694,33 @@ export const MockInterviewPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
                   <span>Your Answer Transcript</span>
-                  {silenceCountdown !== null && (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-700">
-                      Silence detected — submitting in {silenceCountdown}s…
-                    </span>
-                  )}
                 </div>
                 <div className="flex items-center gap-2">
-                  {speechRecSupported ? (
-                    <button
-                      type="button"
-                      onClick={startSpeechCapture}
-                      disabled={!micEnabled || paused}
-                      className="px-3 py-1 rounded-lg bg-sky-50 border border-sky-200 text-xs font-semibold text-[#0284C7] hover:border-[#0284C7] disabled:opacity-40 inline-flex items-center gap-1.5"
-                    >
-                      <Mic className="w-3.5 h-3.5" />
-                      {liveStatus === 'Recording' || liveStatus === 'Listening'
-                        ? 'Listening Live…'
-                        : 'Listen with Mic'}
-                    </button>
-                  ) : (
-                    <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
-                      SpeechRecognition unavailable in this browser — type response below
-                    </span>
-                  )}
+                  <span className="text-[11px] text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-1 rounded-lg inline-flex items-center gap-1.5">
+                    <Mic className="w-3.5 h-3.5" />
+                    {liveStatus === 'Listening' ? 'LiveKit listening' : liveStatus}
+                  </span>
                 </div>
               </div>
 
               <textarea
                 rows={4}
-                value={`${transcript}${interimText ? ` ${interimText}` : ''}`}
-                onChange={(e) => {
-                  setTranscript(e.target.value);
-                  setInterimText('');
-                  setInputMode('typed');
-                }}
-                placeholder="Speak into your microphone (live speech-to-text) or type your structured response here..."
+                value={transcript}
+                readOnly
+                placeholder="Your spoken answer will appear here as LiveKit transcribes it…"
                 className="w-full rounded-xl bg-[#F8FBFD] border border-slate-200 p-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0284C7]"
               />
+              {speechError && (
+                <p role="status" className="text-xs text-amber-700" aria-live="polite">
+                  {speechError}
+                </p>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  Input mode: {inputMode === 'live-speech' ? 'Live Speech-to-Text' : 'Text Response'}
+                  Transcript source: LiveKit speech recognition
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void submitCurrentAnswer()}
-                  disabled={!transcript.trim() || liveStatus === 'Thinking'}
-                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-xs font-semibold text-white disabled:opacity-40 inline-flex items-center gap-2"
-                >
-                  <span>
-                    {liveStatus === 'Thinking' ? 'Evaluating…' : 'Submit Answer & Continue'}
-                  </span>
-                  <Send className="w-3.5 h-3.5" />
-                </button>
+                <span className="text-[11px] text-slate-500">Evaluated when the interviewer responds</span>
               </div>
             </div>
           </div>
@@ -889,7 +820,10 @@ export const MockInterviewPage: React.FC = () => {
             onClick={() => {
               const next = !speakerEnabled;
               setSpeakerEnabled(next);
-              if (!next) stopSpeech();
+              speakerEnabledRef.current = next;
+              remoteAudioElementsRef.current.forEach((audio) => {
+                audio.volume = next ? 1 : 0;
+              });
             }}
             className={`px-4 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
               speakerEnabled
@@ -907,10 +841,10 @@ export const MockInterviewPage: React.FC = () => {
               const next = !paused;
               setPaused(next);
               if (next) {
-                stopRecognition();
-                stopSpeech();
+                void liveKitRoomRef.current?.localParticipant.setMicrophoneEnabled(false);
                 setLiveStatus('Paused');
               } else {
+                void liveKitRoomRef.current?.localParticipant.setMicrophoneEnabled(micEnabled);
                 setLiveStatus('Listening');
               }
             }}
@@ -1122,11 +1056,12 @@ export const MockInterviewPage: React.FC = () => {
           <div className="pt-2">
             <button
               type="button"
+              disabled={startingInterview}
               onClick={() => void handleStartInterview()}
-              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-sm font-semibold text-white inline-flex items-center justify-center gap-2 shadow-sm hover:opacity-95"
+              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-[#0284C7] to-[#0EA5E9] text-sm font-semibold text-white inline-flex items-center justify-center gap-2 shadow-sm hover:opacity-95 disabled:opacity-60"
             >
               <Sparkles className="w-4 h-4" />
-              <span>Join Live Face-to-Face Interview Room</span>
+              <span>{startingInterview ? 'Connecting LiveKit voice…' : 'Join Live Face-to-Face Interview Room'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -1209,22 +1144,12 @@ export const MockInterviewPage: React.FC = () => {
 
             <div className="pt-2 border-t border-sky-100 space-y-1 text-[11px] text-slate-600">
               <p className="flex items-center gap-1.5">
-                <CheckCircle2
-                  className={`w-3.5 h-3.5 ${
-                    speechRecSupported ? 'text-emerald-600' : 'text-amber-500'
-                  }`}
-                />
-                Web Speech Recognition:{' '}
-                <strong>
-                  {speechRecSupported ? 'Supported in browser' : 'Text fallback active'}
-                </strong>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                Voice transcription: <strong>LiveKit agent STT</strong>
               </p>
               <p className="flex items-center gap-1.5">
-                <CheckCircle2
-                  className={`w-3.5 h-3.5 ${ttsSupported ? 'text-emerald-600' : 'text-amber-500'}`}
-                />
-                AI Interviewer Voice (TTS):{' '}
-                <strong>{ttsSupported ? 'Browser speechSynthesis ready' : 'Text prompt only'}</strong>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                Interviewer speech: <strong>LiveKit agent TTS</strong>
               </p>
             </div>
           </div>

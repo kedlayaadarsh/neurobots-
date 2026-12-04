@@ -199,14 +199,18 @@ export const InterviewReportPage: React.FC = () => {
                 Speech-Based Delivery Indicators
               </h2>
               <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-[10px] font-mono text-[#0369A1]">
-                Simulated Delivery Telemetry
+                {activeReport.speechIndicators.isSimulated
+                  ? 'Simulated Delivery Telemetry'
+                  : 'Transcript-Derived Indicators'}
               </span>
             </div>
             <div className="grid sm:grid-cols-3 gap-3">
               <div className="p-3.5 rounded-xl bg-[#F4F9FC] border border-sky-100">
                 <p className="text-[11px] text-slate-500">Speech Pace</p>
                 <p className="text-lg font-bold font-mono text-slate-900 mt-1">
-                  {activeReport.speechIndicators.wordsPerMinute} WPM
+                  {activeReport.speechIndicators.wordsPerMinute === null
+                    ? 'Unavailable'
+                    : `${activeReport.speechIndicators.wordsPerMinute} WPM`}
                 </p>
                 <p className="text-[11px] text-emerald-600 font-medium">
                   {activeReport.speechIndicators.paceLabel}
@@ -228,7 +232,9 @@ export const InterviewReportPage: React.FC = () => {
             </div>
             <p className="mt-3 text-[11px] text-slate-500 flex items-center gap-1.5">
               <Info className="w-3.5 h-3.5 shrink-0 text-[#0284C7]" />
-              Speech indicators are simulated heuristics separate from technical correctness scores.
+              {activeReport.speechIndicators.isSimulated
+                ? 'Speech indicators are simulated heuristics separate from technical correctness scores.'
+                : 'Filler words were counted from the actual transcript. Pace and pause ratings are omitted because this session does not collect word-level timing.'}
             </p>
           </div>
         </div>

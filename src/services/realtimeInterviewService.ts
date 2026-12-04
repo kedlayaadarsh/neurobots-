@@ -46,6 +46,56 @@ const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ??
   'http://127.0.0.1:8000';
 
+export async function createLiveKitVoiceToken(params: {
+  sessionId: string;
+  setup: RealtimeInterviewSetup;
+  firstQuestion: DynamicQuestion;
+}): Promise<{ serverUrl: string; token: string; roomName: string; identity: string }> {
+  const { sessionId, setup, firstQuestion } = params;
+  const response = await fetch(`${API_BASE}/api/interview/livekit-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      session_id: sessionId,
+      setup: {
+        student_id: setup.studentId,
+        student_name: setup.studentName,
+        interview_type: setup.interviewType,
+        target_role: setup.targetRole,
+        experience_level: setup.experienceLevel,
+        duration_minutes: setup.durationMinutes,
+        difficulty: setup.difficulty,
+        programming_language: setup.programmingLanguage,
+        company_name: setup.companyName,
+        resume_summary: setup.resumeSummary,
+        job_description_summary: setup.jobDescription,
+        custom_focus: setup.customFocus,
+        student_skills: setup.studentSkills,
+        skill_gaps: setup.skillGaps,
+      },
+      first_question: {
+        id: firstQuestion.id,
+        prompt: firstQuestion.prompt,
+        category: firstQuestion.category,
+        difficulty: firstQuestion.difficulty,
+        expected_concepts: firstQuestion.expectedConcepts,
+        is_follow_up: firstQuestion.isFollowUp,
+      },
+    }),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw new Error(detail.detail || 'Could not connect to the LiveKit voice room.');
+  }
+  const data = await response.json();
+  return {
+    serverUrl: data.server_url,
+    token: data.token,
+    roomName: data.room_name,
+    identity: data.identity,
+  };
+}
+
 const LOCAL_QUESTION_POOL: Record<string, Omit<DynamicQuestion, 'isFollowUp'>[]> = {
   Technical: [
     {
@@ -517,12 +567,6 @@ export async function finalizeRealtimeReport(params: {
   const answerStructureScore = avg(turns.map((t) => t.structureScore));
 
   const sorted = [...turns].sort((a, b) => b.answerScore - a.answerScore);
-  const totalWords = turns.reduce(
-    (sum, t) => sum + t.answerText.trim().split(/\s+/).filter(Boolean).length,
-    0
-  );
-  const totalSec = Math.max(25, turns.reduce((sum, t) => sum + t.durationSeconds, 0));
-  const wpm = Math.max(95, Math.min(175, Math.round((totalWords / totalSec) * 60) || 132));
   const fillerWordCount = turns.reduce((acc, t) => {
     const m = t.answerText.toLowerCase().match(/\b(um|uh|like|basically|actually)\b/g);
     return acc + (m ? m.length : 0);
@@ -550,11 +594,11 @@ export async function finalizeRealtimeReport(params: {
     communicationClarityScore,
     answerStructureScore,
     speechIndicators: {
-      wordsPerMinute: wpm,
-      paceLabel: wpm > 155 ? 'Fast' : wpm < 115 ? 'Measured' : 'Optimal',
+      wordsPerMinute: null,
+      paceLabel: 'Unavailable',
       fillerWordCount,
-      pauseBalanceLabel: 'Pause timing is not available from the current browser transcript pipeline.',
-      isSimulated: true,
+      pauseBalanceLabel: 'LiveKit transcripts do not include word timing here, so speaking pace and pauses are not scored.',
+      isSimulated: false,
     },
     focusSummary: {
       hiddenCount,
@@ -638,21 +682,21 @@ export async function finalizeRealtimeReport(params: {
         report.reportVerification = {
           status: 'unavailable',
           issuesFound: [],
-          message: result.notice ?? 'AI report analysis is unavailable; showing transcript-based heuristic scores.',
+          message: `${result.notice ?? 'AI report analysis is unavailable.'} Current scores use a transcript-based heuristic and are not AI verified.`,
         };
       }
     } else {
       report.reportVerification = {
         status: 'unavailable',
         issuesFound: [],
-        message: 'AI report analysis is unavailable; showing transcript-based heuristic scores.',
+        message: 'AI report analysis is unavailable. Current scores use a transcript-based heuristic and are not AI verified.',
       };
     }
   } catch {
     report.reportVerification = {
       status: 'unavailable',
       issuesFound: [],
-      message: 'Could not reach the report analyzer; showing transcript-based heuristic scores.',
+      message: 'Could not reach the report analyzer. Current scores use a transcript-based heuristic and are not AI verified.',
     };
   }
 
